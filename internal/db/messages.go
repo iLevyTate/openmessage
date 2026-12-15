@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -227,6 +229,7 @@ func upsertMessageTx(tx *sql.Tx, m *Message) error {
 		INSERT INTO messages (message_id, conversation_id, sender_name, sender_number, body, timestamp_ms, status, is_from_me, mentions_me, media_id, mime_type, decryption_key, reactions, reply_to_id, source_platform, source_id, edited)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(message_id) DO UPDATE SET
+			replaced_by='',
 			conversation_id=excluded.conversation_id,
 			sender_name=CASE WHEN excluded.sender_name != '' THEN excluded.sender_name ELSE messages.sender_name END,
 			sender_number=CASE WHEN excluded.sender_number != '' THEN excluded.sender_number ELSE messages.sender_number END,
@@ -518,73 +521,96 @@ func storedMessageStateTx(tx *sql.Tx, messageID string) (body, mime, status stri
 	return body, mime, status, ingestSeq, existed, err
 }
 
-func (s *Store) GetMessagesByConversation(conversationID string, limit int) ([]*Message, error) {
+// threadPage reads messages as a thread shows them. Google Messages replaces
+// an edited message with a new one, so a message whose replaced_by names a
+// stored message is left out, and the message that replaced it is marked
+// edited, lists it in Replaces and shows both messages' reactions. Nothing but
+// replaced_by is stored, so clearing it undoes all of this. filter completes
+// the WHERE clause.
+func (s *Store) threadPage(filter string, args ...any) ([]*Message, error) {
 	rows, err := s.db.Query(`
-		SELECT `+messageColumns+`
-		FROM messages
-		WHERE conversation_id = ?
-		ORDER BY timestamp_ms DESC, message_id DESC
-		LIMIT ?
-	`, conversationID, limit)
+		SELECT `+messageColumns+`, (
+			SELECT json_group_array(json_array(o.message_id, o.reactions)) FROM messages o
+			WHERE o.replaced_by != '' AND o.replaced_by = cur.message_id AND o.conversation_id = cur.conversation_id
+		)
+		FROM messages cur
+		WHERE (replaced_by = '' OR NOT EXISTS (
+			SELECT 1 FROM messages r WHERE r.message_id = cur.replaced_by AND r.conversation_id = cur.conversation_id
+		)) AND `+filter+` LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanMessages(rows)
+	var msgs []*Message
+	for rows.Next() {
+		var replaced string
+		m, err := scanMessageRow(rows, &replaced)
+		if err != nil {
+			return nil, err
+		}
+		if replaced != "[]" {
+			var originals [][2]string
+			if err := json.Unmarshal([]byte(replaced), &originals); err != nil {
+				return nil, err
+			}
+			m.Edited = true
+			for _, o := range originals {
+				m.Replaces = append(m.Replaces, o[0])
+				m.Reactions = unionReactions(m.Reactions, o[1])
+			}
+		}
+		msgs = append(msgs, m)
+	}
+	return msgs, rows.Err()
+}
+
+// unionReactions adds an earlier message's reactions to the current ones. A
+// reaction both hold counts once.
+func unionReactions(current, earlier string) string {
+	if earlier == "" {
+		return current
+	}
+	var merged, old []tapbackReaction
+	if json.Unmarshal([]byte(earlier), &old) != nil {
+		return current
+	}
+	_ = json.Unmarshal([]byte(current), &merged)
+	for _, r := range old {
+		i := slices.IndexFunc(merged, func(v tapbackReaction) bool { return v.Emoji == r.Emoji })
+		if i < 0 {
+			merged = append(merged, r)
+			continue
+		}
+		for _, actor := range r.Actors {
+			if !slices.Contains(merged[i].Actors, actor) {
+				merged[i].Actors = append(merged[i].Actors, actor)
+			}
+		}
+		merged[i].Count = max(merged[i].Count, r.Count, len(merged[i].Actors))
+	}
+	b, _ := json.Marshal(merged)
+	return string(b)
+}
+
+const newestFirst = " ORDER BY timestamp_ms DESC, message_id DESC"
+const earliestFirst = " ORDER BY timestamp_ms ASC, message_id ASC"
+
+func (s *Store) GetMessagesByConversation(conversationID string, limit int) ([]*Message, error) {
+	return s.threadPage("conversation_id = ?"+newestFirst, conversationID, limit)
 }
 
 func (s *Store) GetMessagesByConversationBefore(conversationID string, beforeMS int64, beforeID string, limit int) ([]*Message, error) {
-	query := `
-		SELECT ` + messageColumns + `
-		FROM messages
-		WHERE conversation_id = ? AND timestamp_ms < ?
-		ORDER BY timestamp_ms DESC, message_id DESC
-		LIMIT ?
-	`
-	args := []any{conversationID, beforeMS, limit}
-	if beforeID != "" {
-		query = `
-		SELECT ` + messageColumns + `
-		FROM messages
-		WHERE conversation_id = ? AND (timestamp_ms < ? OR (timestamp_ms = ? AND message_id < ?))
-		ORDER BY timestamp_ms DESC, message_id DESC
-		LIMIT ?
-	`
-		args = []any{conversationID, beforeMS, beforeMS, beforeID, limit}
+	if beforeID == "" {
+		return s.threadPage("conversation_id = ? AND timestamp_ms < ?"+newestFirst, conversationID, beforeMS, limit)
 	}
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanMessages(rows)
+	return s.threadPage("conversation_id = ? AND (timestamp_ms, message_id) < (?, ?)"+newestFirst, conversationID, beforeMS, beforeID, limit)
 }
 
 func (s *Store) GetMessagesByConversationAfter(conversationID string, afterMS int64, afterID string, limit int) ([]*Message, error) {
-	query := `
-		SELECT ` + messageColumns + `
-		FROM messages
-		WHERE conversation_id = ? AND timestamp_ms > ?
-		ORDER BY timestamp_ms ASC, message_id ASC
-		LIMIT ?
-	`
-	args := []any{conversationID, afterMS, limit}
-	if afterID != "" {
-		query = `
-		SELECT ` + messageColumns + `
-		FROM messages
-		WHERE conversation_id = ? AND (timestamp_ms > ? OR (timestamp_ms = ? AND message_id > ?))
-		ORDER BY timestamp_ms ASC, message_id ASC
-		LIMIT ?
-	`
-		args = []any{conversationID, afterMS, afterMS, afterID, limit}
+	if afterID == "" {
+		return s.threadPage("conversation_id = ? AND timestamp_ms > ?"+earliestFirst, conversationID, afterMS, limit)
 	}
-	rows, err := s.db.Query(query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanMessages(rows)
+	return s.threadPage("conversation_id = ? AND (timestamp_ms, message_id) > (?, ?)"+earliestFirst, conversationID, afterMS, afterID, limit)
 }
 
 func (s *Store) GetMessages(phoneNumber string, afterMS, beforeMS int64, limit int) ([]*Message, error) {
@@ -732,35 +758,17 @@ func (s *Store) GetMessagesAroundMessage(conversationID, messageID string, befor
 	if anchor.ConversationID != conversationID {
 		return nil, ErrMessageNotFound
 	}
-	beforeRows, err := s.db.Query(`
-		SELECT `+messageColumns+`
-		FROM messages
-		WHERE conversation_id = ?
-			AND (timestamp_ms < ? OR (timestamp_ms = ? AND message_id < ?))
-		ORDER BY timestamp_ms DESC, message_id DESC
-		LIMIT ?
-	`, conversationID, anchor.TimestampMS, anchor.TimestampMS, anchor.MessageID, before)
+	// Empty when an edit replaced the anchor: its replacement is then in
+	// afterMsgs, so a search hit on the old text still opens the thread there.
+	shown, err := s.threadPage("conversation_id = ? AND message_id = ?", conversationID, messageID, 1)
 	if err != nil {
 		return nil, err
 	}
-	beforeMsgs, err := scanMessages(beforeRows)
-	beforeRows.Close()
+	beforeMsgs, err := s.GetMessagesByConversationBefore(conversationID, anchor.TimestampMS, messageID, before)
 	if err != nil {
 		return nil, err
 	}
-	afterRows, err := s.db.Query(`
-		SELECT `+messageColumns+`
-		FROM messages
-		WHERE conversation_id = ?
-			AND (timestamp_ms > ? OR (timestamp_ms = ? AND message_id > ?))
-		ORDER BY timestamp_ms ASC, message_id ASC
-		LIMIT ?
-	`, conversationID, anchor.TimestampMS, anchor.TimestampMS, anchor.MessageID, after)
-	if err != nil {
-		return nil, err
-	}
-	afterMsgs, err := scanMessages(afterRows)
-	afterRows.Close()
+	afterMsgs, err := s.GetMessagesByConversationAfter(conversationID, anchor.TimestampMS, messageID, after)
 	if err != nil {
 		return nil, err
 	}
@@ -768,7 +776,7 @@ func (s *Store) GetMessagesAroundMessage(conversationID, messageID string, befor
 	for i := len(beforeMsgs) - 1; i >= 0; i-- {
 		result = append(result, beforeMsgs[i])
 	}
-	result = append(result, anchor)
+	result = append(result, shown...)
 	result = append(result, afterMsgs...)
 	return result, nil
 }
@@ -820,33 +828,7 @@ func (s *Store) FindUnresolvedWhatsAppPlaceholderAlias(conversationID string, ti
 // GetMessagesByConversations returns messages from multiple conversations,
 // ordered by timestamp ascending. Useful for cross-platform person queries.
 func (s *Store) GetMessagesByConversations(conversationIDs []string, limit int) ([]*Message, error) {
-	if len(conversationIDs) == 0 {
-		return nil, nil
-	}
-	placeholders := make([]string, len(conversationIDs))
-	args := make([]any, len(conversationIDs))
-	for i, id := range conversationIDs {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	args = append(args, limit)
-
-	rows, err := s.db.Query(`
-		SELECT `+messageColumns+`
-		FROM (
-			SELECT `+messageColumns+`
-			FROM messages
-			WHERE conversation_id IN (`+strings.Join(placeholders, ",")+`)
-			ORDER BY timestamp_ms DESC, message_id DESC
-			LIMIT ?
-		)
-		ORDER BY timestamp_ms ASC, message_id ASC
-	`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanMessages(rows)
+	return s.GetMessagesByConversationsRange(conversationIDs, 0, 0, limit)
 }
 
 // GetMessagesByConversationsRange returns messages from multiple conversations
@@ -873,22 +855,9 @@ func (s *Store) GetMessagesByConversationsRange(conversationIDs []string, afterM
 	}
 	args = append(args, limit)
 
-	rows, err := s.db.Query(`
-		SELECT `+messageColumns+`
-		FROM (
-			SELECT `+messageColumns+`
-			FROM messages
-			WHERE `+conditions+`
-			ORDER BY timestamp_ms DESC, message_id DESC
-			LIMIT ?
-		)
-		ORDER BY timestamp_ms ASC, message_id ASC
-	`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanMessages(rows)
+	msgs, err := s.threadPage(conditions+newestFirst, args...)
+	slices.Reverse(msgs)
+	return msgs, err
 }
 
 // DeleteTmpMessages removes locally-created tmp_ messages for a conversation.
@@ -1175,9 +1144,10 @@ func (s *Store) IncomingMessageTimestampsBetween(ctx context.Context, platforms 
 
 func scanMessageRow(row interface {
 	Scan(...any) error
-}) (*Message, error) {
+}, extra ...any) (*Message, error) {
 	m := &Message{}
-	if err := row.Scan(&m.MessageID, &m.ConversationID, &m.SenderName, &m.SenderNumber, &m.Body, &m.TimestampMS, &m.Status, &m.IsFromMe, &m.MentionsMe, &m.MediaID, &m.MimeType, &m.DecryptionKey, &m.Reactions, &m.ReplyToID, &m.SourcePlatform, &m.SourceID, &m.Transcript, &m.TranscribedAtMS, &m.TranscriptModel, &m.Edited); err != nil {
+	fields := []any{&m.MessageID, &m.ConversationID, &m.SenderName, &m.SenderNumber, &m.Body, &m.TimestampMS, &m.Status, &m.IsFromMe, &m.MentionsMe, &m.MediaID, &m.MimeType, &m.DecryptionKey, &m.Reactions, &m.ReplyToID, &m.SourcePlatform, &m.SourceID, &m.Transcript, &m.TranscribedAtMS, &m.TranscriptModel, &m.Edited}
+	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return nil, err
 	}
 	return m, nil

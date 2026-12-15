@@ -4891,6 +4891,50 @@ test('prunes a stale failed queued bubble when the retry is already sent', async
     .toBe(0);
 });
 
+test('an open thread swaps an edited RCS message for its new copy', async ({ page }) => {
+  const name = 'Alex Thompson';
+  const id = await conversationIDNamed(page, name);
+  const original = {
+    MessageID: 'rcs-original', ConversationID: id, SenderName: name, IsFromMe: false,
+    Body: 'Meet at six', TimestampMS: Date.now(), Status: 'RECEIVED',
+    Reactions: JSON.stringify([{ emoji: '❤️', count: 1 }]),
+  };
+  const reply = {
+    ...original, MessageID: 'rcs-reply', Body: 'See you then', TimestampMS: original.TimestampMS + 500,
+    ReplyToID: original.MessageID, Reactions: '',
+  };
+  // The server answers newest first.
+  let latest = [reply, original];
+  await page.route(conversationMessagesURLPredicate(id), route => route.fulfill({ json: latest }));
+  await openConversation(page, name);
+  const area = page.locator('#messages-area');
+  const first = area.locator('[data-msg-id="rcs-original"]');
+  await first.click({ button: 'right' });
+  await page.locator('#context-menu .context-menu-item').getByText('Reply', { exact: true }).click();
+  await expect(page.locator('#reply-indicator')).toHaveClass(/show/);
+
+  // Both show until the phone has confirmed which one it replaced.
+  const edit = { ...original, MessageID: 'rcs-edit', Body: 'Meet at seven', TimestampMS: original.TimestampMS + 1 };
+  latest = [reply, edit, original];
+  await page.evaluate(() => window.__openMessageTestHooks.scheduleThreadRefresh());
+  await expect(area.locator('[data-msg-id="rcs-edit"]')).toBeVisible();
+  await expect(first).toBeVisible();
+  latest = [reply, { ...edit, edited: true, Replaces: [original.MessageID] }];
+  await page.evaluate(() => window.__openMessageTestHooks.scheduleThreadRefresh());
+  await expect(first).toHaveCount(0);
+  await expect(area.locator('.reaction-pill')).toHaveCount(1);
+  // The half-written reply and the earlier one now quote the edited copy.
+  await expect(page.locator('#reply-to-text')).toHaveText('Meet at seven');
+  const quote = area.locator('[data-msg-id="rcs-reply"] .msg-reply-preview');
+  await expect(quote).toContainText('Meet at seven');
+  expect(await page.evaluate(() => window.scrollToMessage('rcs-original'))).toBe(true);
+
+  // A reused ID on a later page must win over the cached replacement.
+  latest = [{ ...original, Body: 'New message', TimestampMS: original.TimestampMS + 2000, Reactions: '' }, reply];
+  await page.evaluate(() => window.__openMessageTestHooks.scheduleThreadRefresh());
+  await expect(first).toContainText('New message');
+});
+
 test('refreshes the active thread from SSE invalidations', async ({ page, request }) => {
   const inbound = `SSE inbound ${Date.now()}`;
 

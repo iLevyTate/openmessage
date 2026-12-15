@@ -81,6 +81,10 @@ type Message struct {
 	TranscriptModel string `json:"transcript_model,omitempty"`
 	Edited          bool   `json:"edited,omitempty"`
 
+	// Replaces lists the Google messages this one is an edited copy of. Set by
+	// legacy thread reads only, from the originals' replaced_by.
+	Replaces []string `json:",omitempty"`
+
 	// MediaUnavailable is why the attachment cannot be downloaded: a
 	// download attempt found its platform client has no copy. Empty when it
 	// can be. Set by v2 reads only; not a legacy-store column.
@@ -657,6 +661,7 @@ func (s *Store) migrate() error {
 		"ALTER TABLE messages ADD COLUMN transcript_model TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0",
 		"ALTER TABLE messages ADD COLUMN signal_edit_times TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE messages ADD COLUMN replaced_by TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE conversations ADD COLUMN source_platform TEXT NOT NULL DEFAULT 'sms'",
 		"ALTER TABLE conversations ADD COLUMN display_protocol TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE conversations ADD COLUMN notification_mode TEXT NOT NULL DEFAULT 'all'",
@@ -698,6 +703,7 @@ func (s *Store) migrate() error {
 
 	// Index for dedup on import
 	s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_source ON messages(source_platform, source_id) WHERE source_id != ''`)
+	s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_replaced_by ON messages(replaced_by, conversation_id) WHERE replaced_by != ''`)
 	// Orders Signal rows by the identity dedupeSignalMessages groups them by,
 	// so its check on every open scans this index instead of sorting every
 	// Signal message.

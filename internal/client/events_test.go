@@ -617,6 +617,49 @@ func TestHandleMessage_NotifiesOnlyFreshIncomingMessages(t *testing.T) {
 	}
 }
 
+func TestHandleMessage_OnlyLiveEditCarriesOriginalCandidates(t *testing.T) {
+	store, err := db.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.UpsertConversation(&db.Conversation{ConversationID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	event := func(id string, ms int64) *libgm.WrappedMessage {
+		return &libgm.WrappedMessage{Message: &gmproto.Message{
+			MessageID:         id,
+			ConversationID:    "c1",
+			Timestamp:         ms * 1000,
+			MessageStatus:     &gmproto.MessageStatus{Status: gmproto.MessageStatusType_INCOMING_COMPLETE},
+			SenderParticipant: &gmproto.Participant{ID: &gmproto.SmallInfo{Number: "+15551234567"}},
+			MessageInfo: []*gmproto.MessageInfo{{
+				Data: &gmproto.MessageInfo_MessageContent{MessageContent: &gmproto.MessageContent{Content: id}},
+			}},
+		}}
+	}
+	calls := 0
+	h := &EventHandler{Store: store, Logger: zerolog.Nop()}
+	h.OnPossibleEdit = func(edit *db.Message, originals []*db.Message) {
+		calls++
+		if edit.MessageID != "edit" || edit.TimestampMS != 1001 || len(originals) != 1 || originals[0].MessageID != "original" {
+			t.Fatalf("unexpected edit %+v with candidates %+v", edit, originals)
+		}
+	}
+	h.Handle(event("original", 1000))
+	h.Handle(event("edit", 1001))
+	h.Handle(event("edit", 1001)) // redelivery
+	history := event("history", 1011)
+	history.IsOld = true
+	h.Handle(history)
+	pending := event("pending", 1021)
+	pending.Message.Type = 3
+	h.Handle(pending)
+	if calls != 1 {
+		t.Fatalf("got %d possible edits, want one", calls)
+	}
+}
+
 func TestHandleMessage_SchedulesPendingMediaRefreshForUndownloadedMMS(t *testing.T) {
 	store, err := db.New(":memory:")
 	if err != nil {

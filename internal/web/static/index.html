@@ -14416,6 +14416,10 @@ body::after {
     const showMixedSourceChips = new Set(allMsgs.map(m => sourcePlatformOf(m))).size > 1;
     const canSendActiveRoute = conversationSupportsOutbound(activeConversation);
     const messagesByID = new Map(allMsgs.map(m => [messageIDString(m), m]));
+    // A reply to a message that was then edited quotes the edited one.
+    for (const m of allMsgs) {
+      for (const id of m.Replaces || []) if (!messagesByID.has(id)) messagesByID.set(id, m);
+    }
     captureDraftEdits();
     const draftTextareasToAutosize = [];
     const renderItems = buildThreadRenderItems(renderWindow, allMsgs, drafts, showMixedSourceChips, canSendActiveRoute, messagesByID, draftTextareasToAutosize);
@@ -15135,6 +15139,26 @@ body::after {
         activeThreadHasCommitted = true;
         activeThreadCommittedGeneration = fetchGeneration;
         lastCompletedThreadFetchGeneration = Math.max(lastCompletedThreadFetchGeneration, fetchGeneration);
+      }
+
+      // Drop the originals that edited messages replaced. One that a newer
+      // fetch returned is back in the thread, so it stays.
+      const replacedBy = new Map();
+      for (const msg of loadedMessages) {
+        for (const id of msg.Replaces || []) {
+          if ((lastSeenInServerFetchSeq.get(id) || 0) < lastSeenInServerFetchSeq.get(messageIDString(msg))) {
+            replacedBy.set(id, msg);
+          }
+        }
+      }
+      if (replacedBy.size) {
+        loadedMessages = loadedMessages.filter(m => !replacedBy.has(messageIDString(m)));
+        const replyCopy = replacedBy.get(messageIDString(replyToMsg));
+        if (replyCopy) {
+          replyToMsg = replyCopy;
+          $replyToText.textContent = (replyCopy.Body || 'Media').substring(0, 80);
+        }
+        editingComposeRestoreReply = replacedBy.get(messageIDString(editingComposeRestoreReply)) || editingComposeRestoreReply;
       }
 
       const shouldStickToBottom = (!older && pendingInitialThreadLoad)
@@ -19593,7 +19617,8 @@ body::after {
   });
 
   window.scrollToMessage = function(msgId) {
-    const el = messageElementByID(msgId);
+    const el = messageElementByID(msgId)
+      || messageElementByID(messageIDString(loadedMessages.find(m => (m.Replaces || []).includes(msgId))));
     if (!el) return false;
     // Jump at once. A smooth scroll's early events near the top start an
     // older-page load whose anchor then pulls the view back to the top.

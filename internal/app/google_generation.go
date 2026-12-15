@@ -40,6 +40,7 @@ func (a *App) BeginGoogleGenerationWithHistory(cli *client.Client, history Googl
 			a.emitConversationsChange()
 		},
 		OnIncomingMessage: a.OnIncomingMessage,
+		OnPossibleEdit:    a.startGoogleEditCheck,
 		OnPendingMedia: func(conversationID, messageID string) {
 			a.StartPendingMediaRefresh(conversationID, messageID)
 		},

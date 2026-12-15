@@ -1340,6 +1340,83 @@ func (g *scriptedCursorGM) FetchMessages(_ string, _ int64, cursor *gmproto.Curs
 	return g.fetchFn(call, cursor)
 }
 
+func TestLiveGoogleEditFetchesThroughWindowAndRefreshesThread(t *testing.T) {
+	gm := &scriptedCursorGM{mockGMClient: singleInboxMock("c1", "Lisa")}
+	edit := makeMsg("B", "c1", "corrected", 1001)
+	gm.fetchFn = func(call int, cursor *gmproto.Cursor) (*gmproto.ListMessagesResponse, error) {
+		if call == 1 {
+			return &gmproto.ListMessagesResponse{Messages: []*gmproto.Message{edit}}, nil
+		}
+		return &gmproto.ListMessagesResponse{Messages: []*gmproto.Message{makeMsg("older", "c1", "earlier", 900)}}, nil
+	}
+	a := newTestApp(t, gm.mockGMClient)
+	a.gmClient = gm
+	if err := a.storeConversation(makeConv("c1", "Lisa")); err != nil {
+		t.Fatal(err)
+	}
+	a.storeMessage(makeMsg("A", "c1", "original", 1000))
+	refresh := make(chan string, 1)
+	a.OnMessagesChange = func(id string) { refresh <- id }
+	handler := a.BeginGoogleGeneration(&client.Client{}).Handler
+	handler.OnMessagesChange = nil // Wait for reconciliation, not the initial live insert.
+	handler.Handle(&libgm.WrappedMessage{Message: edit})
+	select {
+	case id := <-refresh:
+		if id != "c1" || strings.Join(gm.cursors, ",") != ",B@1001" {
+			t.Fatalf("refresh for %q, fetch cursors %v", id, gm.cursors)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no thread refresh after live edit")
+	}
+	if got := legacyIDs(t, a, "c1"); got != "B" {
+		t.Fatalf("thread IDs = %q, want B", got)
+	}
+}
+
+func TestGoogleEditFetchEvidence(t *testing.T) {
+	original := makeMsg("A", "c1", "original", 1000)
+	trigger := makeMsg("B", "c1", "edit", 1005)
+	other := makeMsg("D", "c1", "phone only", 1002)
+	newer := makeMsg("newer", "c1", "later", 1100)
+	older := makeMsg("older", "c1", "earlier", 900)
+	arrival := func(a *App) { a.storeMessage(makeMsg("C", "c1", "late arrival", 1001)) }
+	reconnect := func(a *App) { a.gmClient = &mockGMClient{} }
+	for _, tc := range []struct {
+		name   string
+		page   []*gmproto.Message
+		during func(*App)
+		want   string
+	}{
+		{"late arrival", []*gmproto.Message{trigger, original, older}, arrival, "A,B,C"},
+		{"only prefetch original is eligible", []*gmproto.Message{trigger, older}, arrival, "B,C"},
+		{"two replacements", []*gmproto.Message{trigger, other, older}, nil, "A,B"},
+		{"trigger absent", []*gmproto.Message{newer, older}, nil, "A,B"},
+		{"page repeats above original", []*gmproto.Message{trigger}, nil, "A,B"},
+		{"client changed", []*gmproto.Message{trigger, older}, reconnect, "A,B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &mockGMClient{messages: map[string][][]*gmproto.Message{"c1": {tc.page}}}
+			a := newTestApp(t, mock)
+			if err := a.storeConversation(makeConv("c1", "Lisa")); err != nil {
+				t.Fatal(err)
+			}
+			a.storeMessage(original)
+			edit := &db.Message{MessageID: "B", ConversationID: "c1", Body: "edit", TimestampMS: 1005}
+			res, err := a.Store.StoreGoogleMessageAndReconcile(edit, "", true)
+			if err != nil || len(res.EditCandidates) != 1 || res.EditCandidates[0].MessageID != "A" {
+				t.Fatalf("unexpected candidates: %+v, err=%v", res, err)
+			}
+			if tc.during != nil {
+				mock.afterFetchMessages = func(string, int) { tc.during(a) }
+			}
+			a.checkGoogleEdit(a.beginGoogleCatchUp("test"), *edit, res.EditCandidates)
+			if got := legacyIDs(t, a, "c1"); got != tc.want {
+				t.Fatalf("thread IDs = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDeepBackfillSynthesizesCursorAfterExplicitCursorsStop(t *testing.T) {
 	a, gm := runScriptedDeepBackfill(t, func(call int, cursor *gmproto.Cursor) (*gmproto.ListMessagesResponse, error) {
 		switch call {

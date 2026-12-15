@@ -1753,3 +1753,257 @@ func TestEditMessageUpdatesBodyEditedFlagAndSearchIndex(t *testing.T) {
 		t.Fatalf("canonical edited row after dedupe = %+v, err=%v; want ok/edited=true", kept, err)
 	}
 }
+
+func TestGoogleEditOnlyChangesThreadView(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.UpsertConversation(&Conversation{ConversationID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReserveGoogleTmpAlias("wire", "tmp_local", "c"); err != nil {
+		t.Fatal(err)
+	}
+	a := &Message{MessageID: "a", ConversationID: "c", Body: "original", TimestampMS: 1000, IsFromMe: true,
+		Status: "OUTGOING_DELIVERED", ReplyToID: "parent", Reactions: `[{"emoji":"❤️","count":2,"actors":["Lisa","Bob"]}]`}
+	if _, err := s.StoreGoogleMessageAndReconcile(a, "wire", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMessageTranscript("a", "annotation", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertMessage(&Message{MessageID: "reply", ConversationID: "c", Body: "yes", TimestampMS: 2000, ReplyToID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	b := &Message{MessageID: "b", ConversationID: "c", Body: "corrected", TimestampMS: 1001, IsFromMe: true,
+		Status: "OUTGOING_DISPLAYED", Reactions: `[{"emoji":"👍","count":1,"actors":["Sue"]},{"emoji":"❤️","count":1,"actors":["Bob"]}]`}
+	res, err := s.StoreGoogleMessageAndReconcile(b, "", true)
+	if err != nil || len(res.EditCandidates) != 1 || res.EditCandidates[0].MessageID != "a" {
+		t.Fatalf("edit candidates = %+v, %v", res, err)
+	}
+	stored := func(id string) *Message {
+		t.Helper()
+		m, err := s.GetMessageByID(id)
+		if err != nil || m == nil {
+			t.Fatalf("read %s: %+v, %v", id, m, err)
+		}
+		return m
+	}
+	alias := func() string {
+		t.Helper()
+		var row string
+		err := s.db.QueryRow(`SELECT json_array(wire_tmp_id, local_message_id, echoed_message_id,
+			expected_remote_id, conversation_id, match_kind, provisional_msg_json, after_seq, created_at, matched_at)
+			FROM outgoing_tmp_aliases WHERE wire_tmp_id = 'wire' AND echoed_message_id = 'a'`).Scan(&row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	original, reply, before := stored("a"), stored("reply"), alias()
+	changed, err := s.MarkGoogleEdit(b, res.EditCandidates, map[string]*Message{"b": b})
+	if err != nil || !changed {
+		t.Fatalf("reconcile = %v, %v", changed, err)
+	}
+	checkPair := func(msgs []*Message, err error) {
+		t.Helper()
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("got %d messages, %v; want only the replacement", len(msgs), err)
+		}
+		m := msgs[0]
+		want := `[{"emoji":"👍","count":1,"actors":["Sue"]},{"emoji":"❤️","count":2,"actors":["Bob","Lisa"]}]`
+		if m.MessageID != "b" || !m.Edited || m.Reactions != want || !reflect.DeepEqual(m.Replaces, []string{"a"}) {
+			t.Fatalf("thread replacement = %+v", m)
+		}
+	}
+	checkPair(s.GetMessagesByConversationBefore("c", 2000, "reply", 10))
+	checkPair(s.GetMessagesByConversationAfter("c", 900, "", 1))
+	checkPair(s.GetMessagesByConversationsRange([]string{"c"}, 1000, 1001, 10))
+	// A search hit on the original's text opens the thread at its new copy.
+	for _, read := range []func() ([]*Message, error){
+		func() ([]*Message, error) { return s.GetMessagesByConversation("c", 10) },
+		func() ([]*Message, error) { return s.GetMessagesByConversations([]string{"c"}, 10) },
+		func() ([]*Message, error) { return s.GetMessagesAroundMessage("c", "b", 1, 1) },
+		func() ([]*Message, error) { return s.GetMessagesAroundMessage("c", "a", 1, 2) },
+	} {
+		msgs, err := read()
+		if err != nil || len(msgs) != 2 {
+			t.Fatalf("thread = %+v, %v; want replacement and reply", msgs, err)
+		}
+		for _, m := range msgs {
+			if m.MessageID != "reply" {
+				checkPair([]*Message{m}, nil)
+			}
+		}
+	}
+	if !reflect.DeepEqual(original, stored("a")) || !reflect.DeepEqual(reply, stored("reply")) || before != alias() {
+		t.Fatal("reconcile changed the original, its reply or its alias")
+	}
+	if got := stored("b"); got.Edited || got.Reactions != b.Reactions || got.Transcript != "" {
+		t.Fatalf("replacement stored with inherited data: %+v", got)
+	}
+	if hits, err := s.SearchMessages("original", "", 10); err != nil || len(hits) != 1 || hits[0].MessageID != "a" {
+		t.Fatalf("search lost original: %+v, %v", hits, err)
+	}
+	for _, platform := range []string{"", "sms"} {
+		if n, err := s.MessageCount(platform); err != nil || n != 3 {
+			t.Fatalf("MessageCount(%q) = %d, %v; want 3", platform, n, err)
+		}
+	}
+	// A fresh nonempty reaction snapshot for b must not overwrite a's heart.
+	if _, err := s.StoreGoogleMessageAndReconcile(b, "", false); err != nil {
+		t.Fatal(err)
+	}
+	checkPair(s.GetMessagesByConversationBefore("c", 2000, "", 10))
+	// A second edit replaces both earlier messages, for an open browser that
+	// missed the first refresh too.
+	c := &Message{MessageID: "c", ConversationID: "c", Body: "corrected again", TimestampMS: 1002, IsFromMe: true}
+	res, err = s.StoreGoogleMessageAndReconcile(c, "", true)
+	if err != nil || len(res.EditCandidates) != 1 || res.EditCandidates[0].MessageID != "b" {
+		t.Fatalf("second candidates = %+v, %v", res, err)
+	}
+	if ok, err := s.MarkGoogleEdit(c, res.EditCandidates, map[string]*Message{"c": c}); err != nil || !ok {
+		t.Fatalf("second edit = %v, %v", ok, err)
+	}
+	thread, err := s.GetMessagesByConversationBefore("c", 2000, "", 10)
+	if err != nil || len(thread) != 1 || thread[0].MessageID != "c" || len(thread[0].Replaces) != 2 ||
+		!strings.Contains(thread[0].Reactions, "Lisa") || !strings.Contains(thread[0].Reactions, "Sue") {
+		t.Fatalf("second edit lost earlier versions: %+v, %v", thread, err)
+	}
+	b.Body, b.TimestampMS = "new send", 5000
+	if _, err := s.StoreGoogleMessageAndReconcile(b, "new-wire", true); err != nil {
+		t.Fatal(err)
+	}
+	if msgs, err := s.GetMessagesByConversation("c", 1); err != nil || len(msgs) != 1 || msgs[0].Body != b.Body {
+		t.Fatalf("previously edited ID reused: %+v, %v", msgs, err)
+	}
+}
+
+func TestGoogleEditGuards(t *testing.T) {
+	edit := &Message{MessageID: "b", ConversationID: "c", Body: "second", TimestampMS: 1010}
+	for _, tc := range []struct {
+		name           string
+		original, live string // sender numbers
+		originalMS     int64
+		group, mine    bool
+		phone          []*Message
+		want           bool
+	}{
+		{"direct chat", "", "", 1009, false, false, []*Message{edit}, true},
+		{"group, same sender", "+1", "+1", 1009, true, false, []*Message{edit}, true},
+		{"group, different sender", "+2", "+1", 1009, true, false, []*Message{edit}, false},
+		{"group, original's sender unknown", "", "+1", 1009, true, false, []*Message{edit}, false},
+		{"group, edit's sender unknown", "+1", "", 1009, true, false, []*Message{edit}, false},
+		{"group, neither sender known", "", "", 1009, true, false, []*Message{edit}, false},
+		{"group, your own message", "", "", 1009, true, true, []*Message{edit}, true},
+		{"10 ms earlier", "", "", 1000, false, false, []*Message{edit}, true},
+		{"11 ms earlier", "", "", 999, false, false, []*Message{edit}, false},
+		{"stamped after the edit", "", "", 1011, false, false, []*Message{edit}, false},
+		{"phone still has the original", "", "", 1009, false, false, []*Message{edit, {MessageID: "a", ConversationID: "c", TimestampMS: 1009}}, false},
+		{"phone lacks the edit", "", "", 1009, false, false, nil, false},
+		{"another message could have replaced it", "", "", 1009, false, false, []*Message{edit, {MessageID: "x", ConversationID: "c", TimestampMS: 1012}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			if err := s.UpsertConversation(&Conversation{ConversationID: "c", IsGroup: tc.group}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.UpsertMessage(&Message{MessageID: "a", ConversationID: "c", Body: "first", TimestampMS: tc.originalMS, SenderNumber: tc.original, IsFromMe: tc.mine}); err != nil {
+				t.Fatal(err)
+			}
+			b := *edit
+			b.SenderNumber, b.IsFromMe = tc.live, tc.mine
+			res, err := s.StoreGoogleMessageAndReconcile(&b, "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			phone := make(map[string]*Message)
+			for _, m := range tc.phone {
+				phone[m.MessageID] = m
+			}
+			marked, err := s.MarkGoogleEdit(&b, res.EditCandidates, phone)
+			if err != nil || marked != tc.want {
+				t.Fatalf("marked = %v, %v; want %v", marked, err, tc.want)
+			}
+			msgs, err := s.GetMessagesByConversation("c", 10)
+			if want := map[bool]int{true: 1, false: 2}[tc.want]; err != nil || len(msgs) != want {
+				t.Fatalf("thread = %+v, %v; want %d messages", msgs, err, want)
+			}
+		})
+	}
+}
+
+// Two originals gone from the phone could each be the one edited, so neither
+// is marked. Once the phone is seen to have one of them, it's the other.
+func TestGoogleEditTwoOriginals(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.UpsertConversation(&Conversation{ConversationID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"a1", "a2"} {
+		if err := s.UpsertMessage(&Message{MessageID: id, ConversationID: "c", Body: id, TimestampMS: 1000 + int64(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := &Message{MessageID: "b", ConversationID: "c", Body: "edited", TimestampMS: 1002}
+	res, err := s.StoreGoogleMessageAndReconcile(b, "", true)
+	if err != nil || len(res.EditCandidates) != 2 {
+		t.Fatalf("edit candidates = %+v, %v", res, err)
+	}
+	if marked, err := s.MarkGoogleEdit(b, res.EditCandidates, map[string]*Message{"b": b}); err != nil || marked {
+		t.Fatalf("marked = %v, %v; want nothing marked", marked, err)
+	}
+	phone := map[string]*Message{"b": b, "a1": {MessageID: "a1", ConversationID: "c", TimestampMS: 1000}}
+	if marked, err := s.MarkGoogleEdit(b, res.EditCandidates, phone); err != nil || !marked {
+		t.Fatalf("marked = %v, %v; want a2 marked", marked, err)
+	}
+	msgs, err := s.GetMessagesByConversation("c", 10)
+	if err != nil || len(msgs) != 2 || msgs[0].MessageID == "a2" || msgs[1].MessageID == "a2" {
+		t.Fatalf("thread = %+v, %v; want a1 and b", msgs, err)
+	}
+}
+
+func TestGoogleEditUndo(t *testing.T) {
+	for _, mode := range []string{"history", "tagged reuse", "missing replacement"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newTestStore(t)
+			if err := s.UpsertConversation(&Conversation{ConversationID: "c"}); err != nil {
+				t.Fatal(err)
+			}
+			a := &Message{MessageID: "a", ConversationID: "c", TimestampMS: 1000, Body: "first", IsFromMe: true}
+			b := &Message{MessageID: "b", ConversationID: "c", TimestampMS: 1001, Body: "updated", IsFromMe: true}
+			if err := s.UpsertMessage(a); err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.StoreGoogleMessageAndReconcile(b, "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.MarkGoogleEdit(b, res.EditCandidates, map[string]*Message{"b": b}); err != nil || !ok {
+				t.Fatalf("mark: %v, %v", ok, err)
+			}
+			if pair, err := s.GetMessagesByConversation("c", 10); err != nil || len(pair) != 1 || pair[0].MessageID != "b" {
+				t.Fatalf("before undo: %+v, %v", pair, err)
+			}
+			switch mode {
+			case "history":
+				_, err = s.StoreGoogleMessageAndReconcile(a, "", false)
+			case "tagged reuse":
+				a.TimestampMS, a.Body = 5000, "new send"
+				_, err = s.StoreGoogleMessageAndReconcile(a, "wire-new", true)
+			case "missing replacement":
+				_, err = s.db.Exec(`UPDATE messages SET replaced_by = 'missing' WHERE message_id = 'a'`)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			msgs, err := s.GetMessagesByConversation("c", 10)
+			if err != nil || len(msgs) != 2 {
+				t.Fatalf("after undo: %+v, %v", msgs, err)
+			}
+			for _, m := range msgs {
+				if len(m.Replaces) != 0 || m.Edited || (m.MessageID == "a" && m.Body != a.Body) {
+					t.Fatalf("stale replacement: %+v", m)
+				}
+			}
+		})
+	}
+}

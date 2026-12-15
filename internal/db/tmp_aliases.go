@@ -121,6 +121,8 @@ type GoogleReconcileResult struct {
 	MatchedFallback       bool
 	RecordedEarlyAlias    bool
 	RestoredPlaceholderID string
+	// EditCandidates are the messages this one may be an edited copy of.
+	EditCandidates []*Message
 }
 
 // GoogleV2ProjectionResult summarizes an atomic V2 Google outbox projection
@@ -1143,10 +1145,100 @@ func (s *Store) StoreGoogleMessageAndReconcile(m *Message, wireTmpID string, adv
 		}
 	}
 
+	// Google Messages delivers an edit as a new message. List what it may have
+	// replaced before anyone asks the phone, so a later arrival is never marked.
+	// Only live messages advance recency.
+	if advanceRecency && !state.Existed && !res.MatchedFallback && (wireTmpID == "" || wireTmpID == m.MessageID) && googleEditText(m) {
+		rows, err := tx.Query(`SELECT `+messageColumns+` FROM messages
+			WHERE conversation_id = ? AND is_from_me = ? AND message_id != ? AND replaced_by = ''
+			AND timestamp_ms BETWEEN ? AND ?`, m.ConversationID, m.IsFromMe, m.MessageID, m.TimestampMS-GoogleEditWindowMS, m.TimestampMS)
+		if err != nil {
+			return nil, err
+		}
+		near, err := scanMessages(rows)
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range near {
+			if googleEditText(o) {
+				res.EditCandidates = append(res.EditCandidates, o)
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// GoogleEditWindowMS is how long after the original Google Messages may stamp
+// an edited message. It stamped 1 ms in the cases seen.
+const GoogleEditWindowMS = 10
+
+// googleEditText reports whether m is a settled Google text, the only kind an
+// edit produces or replaces here.
+func googleEditText(m *Message) bool {
+	status := strings.ToUpper(m.Status)
+	for _, marker := range pendingStatusMarkers {
+		if strings.Contains(status, marker) {
+			return false
+		}
+	}
+	return !strings.Contains(status, "FAIL") && m.SourcePlatform == "sms" && !strings.HasPrefix(m.MessageID, "tmp_") && m.TimestampMS > 0 &&
+		strings.TrimSpace(m.Body) != "" && m.MediaID == ""
+}
+
+// replacedGoogleMessage returns the candidate edit replaced, or nil when the
+// phone's messages don't settle it: they must hold the edit, lack exactly one
+// candidate, and hold nothing else that could have replaced that one.
+func replacedGoogleMessage(edit *Message, candidates []*Message, phone map[string]*Message, direct bool) *Message {
+	mayReplace := func(m, o *Message) bool {
+		return m.ConversationID == o.ConversationID && m.IsFromMe == o.IsFromMe &&
+			m.TimestampMS >= o.TimestampMS && m.TimestampMS <= o.TimestampMS+GoogleEditWindowMS &&
+			(direct || o.IsFromMe || (o.SenderNumber != "" && m.SenderNumber == o.SenderNumber))
+	}
+	if phone[edit.MessageID] == nil {
+		return nil
+	}
+	var original *Message
+	for _, o := range candidates {
+		if phone[o.MessageID] != nil || !mayReplace(edit, o) {
+			continue
+		}
+		if original != nil {
+			return nil
+		}
+		original = o
+	}
+	if original == nil {
+		return nil
+	}
+	for id, m := range phone {
+		if id != edit.MessageID && mayReplace(m, original) {
+			return nil
+		}
+	}
+	return original
+}
+
+// MarkGoogleEdit sets replaced_by on the candidate that edit replaced, and
+// reports whether it found one. phone holds every message the phone has from
+// GoogleEditWindowMS before edit onwards. Storing the original again clears it.
+func (s *Store) MarkGoogleEdit(edit *Message, candidates []*Message, phone map[string]*Message) (bool, error) {
+	// In a group, an incoming edit needs a known sender to match on.
+	var direct bool
+	if err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversations WHERE conversation_id = ? AND is_group = 0)`, edit.ConversationID).Scan(&direct); err != nil {
+		return false, err
+	}
+	original := replacedGoogleMessage(edit, candidates, phone, direct)
+	if original == nil {
+		return false, nil
+	}
+	// The original may itself be an edit: what it replaced is now edit's too.
+	_, err := s.db.Exec(`UPDATE messages SET replaced_by = ? WHERE conversation_id = ? AND (message_id = ? OR (replaced_by != '' AND replaced_by = ?))`,
+		edit.MessageID, edit.ConversationID, original.MessageID, original.MessageID)
+	return err == nil, err
 }
 
 func loadMessageByIDTx(tx *sql.Tx, messageID string) (*Message, error) {

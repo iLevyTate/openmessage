@@ -640,6 +640,7 @@ func (a *App) LoadAndConnect() error {
 			a.emitConversationsChange()
 		},
 		OnIncomingMessage: a.OnIncomingMessage,
+		OnPossibleEdit:    a.startGoogleEditCheck,
 		OnPendingMedia: func(conversationID, messageID string) {
 			a.StartPendingMediaRefresh(conversationID, messageID)
 		},

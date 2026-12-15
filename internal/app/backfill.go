@@ -888,6 +888,59 @@ func (a *App) reconcileRecentConversationMessages(catchUp *googleCatchUp, conv *
 	return true, false
 }
 
+func (a *App) startGoogleEditCheck(edit *db.Message, candidates []*db.Message) {
+	if catchUp := a.beginGoogleCatchUp("edit_check"); catchUp != nil {
+		go a.checkGoogleEdit(catchUp, *edit, candidates)
+	}
+}
+
+// checkGoogleEdit asks the phone which candidates it still has and marks the
+// one edit replaced. It stores nothing it fetched, and when the phone's answer
+// falls short, both messages stay on show.
+func (a *App) checkGoogleEdit(catchUp *googleCatchUp, edit db.Message, candidates []*db.Message) {
+	defer catchUp.finish()
+	phone := make(map[string]*db.Message)
+	var cursor *gmproto.Cursor
+	for page := 0; ; page++ {
+		if page == recentReconcileMaxPages || !catchUp.stillCurrent() {
+			return
+		}
+		resp, err := catchUp.gm.FetchMessages(edit.ConversationID, recentReconcileMessageLimit, cursor)
+		if err != nil {
+			if !a.HandleGoogleAuthExpiredError(err) {
+				a.Logger.Warn().Err(err).Str("msg_id", edit.MessageID).Msg("Edit check: fetch messages failed")
+			}
+			return
+		}
+		msgs := resp.GetMessages()
+		if len(msgs) == 0 {
+			break
+		}
+		for _, msg := range msgs {
+			_, sender := client.ExtractSenderInfo(msg)
+			phone[msg.GetMessageID()] = &db.Message{MessageID: msg.GetMessageID(), ConversationID: msg.GetConversationID(),
+				TimestampMS: msg.GetTimestamp() / 1000, IsFromMe: client.MessageIsFromMe(msg), SenderNumber: sender}
+		}
+		oldest := oldestOnPage(msgs)
+		if oldest == nil {
+			return
+		}
+		if oldest.GetTimestamp()/1000 < edit.TimestampMS-db.GoogleEditWindowMS {
+			break
+		}
+		cursor = &gmproto.Cursor{LastItemID: oldest.GetMessageID(), LastItemTimestamp: oldest.GetTimestamp() / 1000}
+	}
+	if !catchUp.stillCurrent() {
+		return
+	}
+	marked, err := a.Store.MarkGoogleEdit(&edit, candidates, phone)
+	if err != nil {
+		a.Logger.Warn().Err(err).Str("msg_id", edit.MessageID).Msg("Edit check: mark replaced message failed")
+	} else if marked {
+		a.emitMessagesChange(edit.ConversationID)
+	}
+}
+
 func (a *App) refreshPendingMediaMessageWithSchedule(convID, messageID string, schedule []time.Duration) {
 	for idx, delay := range schedule {
 		if idx > 0 && delay > 0 {
