@@ -83,7 +83,7 @@ placeholder timestamp means the reader used the wrong key. Check the raw JSON
 before chasing the bridge:
 
 ```bash
-om_curl "http://127.0.0.1:7007/api/conversations/<id>/messages?limit=1" | jq '.[0]|keys'
+om_curl "http://127.0.0.1:7007/api/conversations/<id>/messages?limit=2" | jq '.[0]|keys'
 ```
 
 The web UI reads `TimestampMS` throughout, so these names are a stable contract

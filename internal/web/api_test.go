@@ -860,6 +860,12 @@ func TestGetMessagesFillsThePagePastRepeatedSwitchNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("?limit=1", "m15")
+	// The same switch again, at the same time as m15: the answer compares
+	// messages, not times.
+	if err := ts.store.UpsertMessage(&db.Message{MessageID: "m16", ConversationID: "c1", Body: "Texting with SMS/MMS", Status: "TOMBSTONE_PROTOCOL_SWITCH_TO_TEXT", TimestampMS: 1500}); err != nil {
+		t.Fatal(err)
+	}
+	expect("?limit=1", "")
 }
 
 func TestGetMessagesWithPagingParams(t *testing.T) {
