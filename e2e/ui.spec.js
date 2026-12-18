@@ -2831,7 +2831,40 @@ test('new message surfaces existing routes for the same number', async ({ page }
   await expect(page.locator('#new-msg-go')).toContainText('Open SMS route');
 });
 
-test('forward targets wait for the sending mode before accepting a click', async ({ page }) => {
+// Earlier tests can push the original fixture above the viewport while the
+// thread is following the bottom. Give each forward its own latest message.
+async function seedForwardText(request) {
+  const text = 'Thai dinner on Valencia ' + Date.now();
+  const response = await request.post('/_e2e/messages', {
+    data: {
+      conversation_id: 'conv1',
+      sender_name: 'Sarah Chen',
+      sender_number: '+14155550105',
+      body: text,
+      timestamp_ms: Date.now(),
+    },
+  });
+  expect(response.ok()).toBe(true);
+  return text;
+}
+
+async function openForwardForText(page, text) {
+  const message = page.locator('#messages-area .msg').filter({ hasText: text });
+  await expect(message).toHaveCount(1);
+  // If the thread settles during hover, reacquire the toolbar. Only opening
+  // the picker is retried. Selecting a recipient and sending happen once.
+  await expect(async () => {
+    if (!await page.locator('#forward-overlay').isVisible()) {
+      await message.hover();
+      await expect(message.locator('.action-forward')).toBeVisible({ timeout: 750 });
+      await message.locator('.action-forward').click({ timeout: 750 });
+    }
+    await expect(page.locator('#forward-overlay')).toBeVisible({ timeout: 750 });
+  }).toPass({ timeout: 5000 });
+}
+
+test('forward targets wait for the sending mode before accepting a click', async ({ page, request }) => {
+  const text = await seedForwardText(request);
   let releaseStatus;
   const ready = new Promise(resolve => { releaseStatus = resolve; });
   await page.route('**/api/status', async route => {
@@ -2842,9 +2875,7 @@ test('forward targets wait for the sending mode before accepting a click', async
   try {
     await page.reload();
     await openConversation(page, 'Sarah Chen');
-    const message = page.locator('#messages-area .msg').filter({ hasText: 'There is a new Thai place on Valencia' }).first();
-    await message.hover();
-    await message.locator('.action-forward').click();
+    await openForwardForText(page, text);
     await page.locator('#forward-search').fill('Marcus');
     await expect(target).toBeDisabled();
   } finally {
@@ -2854,14 +2885,10 @@ test('forward targets wait for the sending mode before accepting a click', async
   await expect(page.locator('#forward-search')).toHaveValue('Marcus');
 });
 
-test('forwards text and media messages', async ({ page }) => {
-  const textToForward = 'There is a new Thai place on Valencia';
-
+test('forwards text and media messages', async ({ page, request }) => {
+  const textToForward = await seedForwardText(request);
   await openConversation(page, 'Sarah Chen');
-  const textMessage = page.locator('#messages-area .msg').filter({ hasText: textToForward }).first();
-  await textMessage.hover();
-  await expect(textMessage.locator('.action-forward')).toBeVisible();
-  await textMessage.locator('.action-forward').click();
+  await openForwardForText(page, textToForward);
 
   await expect(page.locator('#forward-overlay')).toBeVisible();
   await expect(page.locator('#forward-preview')).toContainText(textToForward);
