@@ -1190,7 +1190,7 @@ func (w *Worker) refreshConversation(
 		}
 		conversation.UpdatedAtMS = nowMS
 	}
-	if err := w.store.UpsertConversation(conversation); err != nil {
+	if err := w.store.UpsertIngestedConversation(conversation); err != nil {
 		return sqlite.Conversation{}, err
 	}
 	if err := w.faultAt("conversation-upserted"); err != nil {
@@ -1406,7 +1406,7 @@ func (w *Worker) ensureMessageConversation(
 		CreatedAtMS:          occurredAtMS,
 		UpdatedAtMS:          occurredAtMS,
 	}
-	if err := w.store.UpsertConversation(conversation); err != nil {
+	if err := w.store.UpsertIngestedConversation(conversation); err != nil {
 		return sqlite.Conversation{}, "", err
 	}
 	conversation, err = w.store.GetConversationByRemote(accountID, remoteID)
