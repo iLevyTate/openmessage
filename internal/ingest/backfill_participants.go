@@ -55,7 +55,7 @@ func (w *Worker) BackfillDirectParticipants() (ParticipantBackfillReport, error)
 			platform, conversation.RemoteConversationID,
 		); known && kind != conversation.Kind {
 			conversation.Kind = kind
-			if err := w.store.UpsertConversation(conversation); err != nil {
+			if err := w.store.UpsertIngestedConversation(conversation); err != nil {
 				w.logger.Warn().
 					Str("conversation_id", conversation.ConversationID).
 					Err(err).

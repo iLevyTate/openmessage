@@ -120,6 +120,12 @@ type StatusChecker func() bool
 // UnpairFunc deletes the session and disconnects.
 type UnpairFunc func() error
 
+// conversationPreferences writes only the serving store's local thread settings.
+type conversationPreferences interface {
+	SetConversationFavorite(id string, favorite bool) error
+	SetConversationNotificationMode(id, mode string) error
+}
+
 // APIOptions holds optional callbacks for the API handler.
 type APIOptions struct {
 	Auth                                *ControlAuth
@@ -255,6 +261,16 @@ func APIHandlerWithOptions(store *db.Store, cli *client.Client, logger zerolog.L
 	reads := opts.Reads
 	if reads == nil {
 		reads = store
+	}
+	var preferences conversationPreferences = store
+	readPreference := store.GetConversation
+	if opts.V2Primary {
+		// Never fall back to a legacy row, even for a coincident ID.
+		preferences = nil
+		if opts.V2 != nil && opts.V2.V2Store != nil && opts.Reads != nil {
+			preferences = opts.V2.V2Store
+			readPreference = opts.Reads.GetConversation
+		}
 	}
 	v1 := registerV1Routes(mux, store, logger, opts.V2, opts.V2Primary)
 	receiptDispatcher := newReadReceiptDispatcher(store, opts, logger)
@@ -1098,11 +1114,19 @@ func APIHandlerWithOptions(store *db.Store, cli *client.Client, logger zerolog.L
 				httpError(w, "invalid JSON: "+err.Error(), 400)
 				return
 			}
-			if err := store.SetConversationNotificationMode(convID, req.NotificationMode); err != nil {
+			if preferences == nil {
+				httpError(w, "conversation preferences unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := preferences.SetConversationNotificationMode(convID, req.NotificationMode); err != nil {
+				if errors.Is(err, sqlite.ErrNotFound) {
+					httpError(w, "conversation not found", http.StatusNotFound)
+					return
+				}
 				httpError(w, "set notification mode: "+err.Error(), 400)
 				return
 			}
-			convo, err := store.GetConversation(convID)
+			convo, err := readPreference(convID)
 			if err != nil {
 				httpError(w, "get conversation: "+err.Error(), 500)
 				return
@@ -1127,15 +1151,19 @@ func APIHandlerWithOptions(store *db.Store, cli *client.Client, logger zerolog.L
 				httpError(w, "favorite is required", 400)
 				return
 			}
-			if err := store.SetConversationFavorite(convID, *req.Favorite); err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
+			if preferences == nil {
+				httpError(w, "conversation preferences unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := preferences.SetConversationFavorite(convID, *req.Favorite); err != nil {
+				if errors.Is(err, sql.ErrNoRows) || errors.Is(err, sqlite.ErrNotFound) {
 					httpError(w, "conversation not found", 404)
 					return
 				}
 				httpError(w, "set favorite: "+err.Error(), 500)
 				return
 			}
-			convo, err := store.GetConversation(convID)
+			convo, err := readPreference(convID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					httpError(w, "conversation not found", 404)

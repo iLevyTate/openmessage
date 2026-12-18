@@ -13,12 +13,8 @@ const primaryRegressionSpecs = new Set([
   // dependencies are still the legacy store, so the primary read model cannot
   // observe (and in several cases cannot resolve) the mutation.
   'lets you leave a WhatsApp group from the thread header',
-  'starts a new WhatsApp chat with a number from the platform picker',
   'favorites conversations from the header and row context menu',
-  'keeps global search active when favoriting a search result',
-  'new message surfaces existing routes for the same number',
   'forwards text and media messages',
-  'lets you mute a thread from the header notification menu',
   'supports mentions-only notifications from the conversation context menu',
   // Draft display/deletion still use the legacy fixture successfully, but the
   // primary router intentionally rejects /api/drafts/send in favor of v2 outbox.
@@ -1651,7 +1647,9 @@ test('on a phone, one click on a search result opens it', async ({ page }) => {
 });
 
 test('keeps global search active when favoriting a search result', async ({ page, request }) => {
-  await request.post('/api/conversations/conv2/favorite', { data: { favorite: false } });
+  const id = await conversationIDNamed(page, 'Marcus Johnson');
+  const clearFavorite = () => request.post(`/api/conversations/${encodeURIComponent(id)}/favorite`, { data: { favorite: false } });
+  expect((await clearFavorite()).ok()).toBe(true);
   await page.reload();
 
   await page.locator('#search-input').fill('Marcus');
@@ -1666,6 +1664,7 @@ test('keeps global search active when favoriting a search result', async ({ page
   await expect(page.locator('#conversation-list')).toContainText('Marcus Johnson');
   await expect(page.locator('#conversation-list')).not.toContainText('Sarah Chen');
   await expect(page.locator('#favorites-rail .favorite-chip[title="Marcus Johnson"]')).toBeVisible();
+  expect((await clearFavorite()).ok()).toBe(true);
 });
 
 test('inserts emoji into the compose message', async ({ page }) => {
@@ -2828,7 +2827,8 @@ test('does not group same-name chats when participant identifiers differ', async
 
 test('new message surfaces existing routes for the same number', async ({ page }) => {
   await page.locator('#new-msg-btn').click();
-  await page.locator('#new-msg-phone').fill('+1 (415) 555-0199');
+  // The fixture gives Jordan Rivera this number on both SMS and WhatsApp.
+  await page.locator('#new-msg-phone').fill('+1 (469) 555-0142');
 
   await expect(page.locator('#new-msg-helper')).toContainText('Choose the route you want');
   await expect(page.locator('#new-msg-routes')).toContainText('SMS');
@@ -5876,6 +5876,12 @@ test('lets you mute a thread from the header notification menu', async ({ page, 
 
   await expect(page.locator('#messages-area')).toContainText(inbound);
   await expect.poll(async () => page.evaluate(() => window.__openMessageNotifications.length)).toBe(0);
+
+  const id = await conversationIDNamed(page, 'Sarah Chen');
+  const reset = await request.post(`/api/conversations/${encodeURIComponent(id)}/notification-mode`, {
+    data: { notification_mode: 'all' },
+  });
+  expect(reset.ok()).toBe(true);
 });
 
 test('supports mentions-only notifications from the conversation context menu', async ({ page, request }) => {

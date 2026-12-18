@@ -119,7 +119,7 @@ func (w *Worker) rerouteGoogleDirect(
 		CreatedAtMS:          occurredAtMS,
 		UpdatedAtMS:          occurredAtMS,
 	}
-	if err := w.store.UpsertConversation(conversation); err != nil {
+	if err := w.store.UpsertIngestedConversation(conversation); err != nil {
 		return sqlite.Conversation{}, err
 	}
 	conversation, err = w.store.GetConversationByRemote(accountID, remoteID)
@@ -223,7 +223,7 @@ func (w *Worker) googleConversationEventTarget(
 		CreatedAtMS:          nowMS,
 		UpdatedAtMS:          nowMS,
 	}
-	if err := w.store.UpsertConversation(conversation); err != nil {
+	if err := w.store.UpsertIngestedConversation(conversation); err != nil {
 		return sqlite.Conversation{}, err
 	}
 	conversation, err = w.store.GetConversationByRemote(accountID, remoteID)

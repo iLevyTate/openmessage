@@ -747,7 +747,7 @@ const conversationColumns = `
 	created_at_ms,
 	updated_at_ms`
 
-const upsertConversationSQL = `
+const ingestConversationSQL = `
 		INSERT INTO conversations (
 			conversation_id,
 			account_id,
@@ -767,13 +767,24 @@ const upsertConversationSQL = `
 			kind = excluded.kind,
 			title = excluded.title,
 			remote_revision = excluded.remote_revision,
-			notification_mode = excluded.notification_mode,
-			is_favorite = excluded.is_favorite,
 			archived_at_ms = excluded.archived_at_ms,
 			last_message_at_ms = excluded.last_message_at_ms,
 			metadata_json = excluded.metadata_json,
 			updated_at_ms = MAX(conversations.updated_at_ms, excluded.updated_at_ms)
 	`
+
+const upsertConversationSQL = ingestConversationSQL + `,
+			notification_mode = excluded.notification_mode,
+			is_favorite = excluded.is_favorite
+	`
+
+// UpsertIngestedConversation initializes local preferences on insert only.
+// A remote snapshot can precede a user toggle. Never overwrite the user's
+// current choices on conflict, even if the snapshot contains older values.
+func (s *Store) UpsertIngestedConversation(conversation Conversation) error {
+	_, err := s.execConversationUpsert(ingestConversationSQL, conversation)
+	return err
+}
 
 // UpsertConversation inserts a conversation or updates the row with the same
 // account and remote conversation ID. A natural-key conflict retains the
