@@ -180,7 +180,7 @@ func TestAcquireInstanceLockRejectsSymlinkAndSecuresDataDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat dataDir: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
+	if perm := info.Mode().Perm(); hasUnixModes && perm != 0o700 {
 		t.Fatalf("dataDir perm = %#o, want 0700", perm)
 	}
 }
@@ -732,6 +732,7 @@ func TestRefreshGoogleSessionCookiesNativePath(t *testing.T) {
 }
 
 func TestRefreshGoogleSessionCookiesUsesEnvScript(t *testing.T) {
+	skipShellScriptOnWindows(t)
 	dir := t.TempDir()
 	script := filepath.Join(dir, "refresh.sh")
 	argsPath := filepath.Join(dir, "args")
@@ -760,6 +761,7 @@ func TestRefreshGoogleSessionCookiesUsesEnvScript(t *testing.T) {
 }
 
 func TestRefreshGoogleSessionCookiesPropagatesSessionPathToScript(t *testing.T) {
+	skipShellScriptOnWindows(t)
 	dir := t.TempDir()
 	script := filepath.Join(dir, "refresh.sh")
 	envOut := filepath.Join(dir, "session-env")
@@ -800,6 +802,7 @@ func TestRefreshGoogleSessionCookiesPropagatesSessionPathToScript(t *testing.T) 
 }
 
 func TestRefreshGoogleSessionCookiesDistinguishesCancelFromTimeout(t *testing.T) {
+	skipShellScriptOnWindows(t)
 	dir := t.TempDir()
 	script := filepath.Join(dir, "sleep.sh")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 10\n"), 0o700); err != nil {
@@ -819,6 +822,7 @@ func TestRefreshGoogleSessionCookiesDistinguishesCancelFromTimeout(t *testing.T)
 }
 
 func TestRefreshGoogleSessionCookiesDeadlineAndWaitDelay(t *testing.T) {
+	skipShellScriptOnWindows(t)
 	dir := t.TempDir()
 	script := filepath.Join(dir, "grandchild-pipe.sh")
 	// Spawn a background sleep that inherits stdout/stderr; WaitDelay must close
