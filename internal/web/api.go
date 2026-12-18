@@ -3834,8 +3834,9 @@ func (opts APIOptions) setPhoneProtocol(conv *db.Conversation) {
 }
 
 func mergeSearchResults(reads readsource.ReadSource, identityStore *db.Store, setPhoneProtocol func(*db.Conversation), msgs []*db.Message, convos []*db.Conversation, limit int) []SearchResult {
-	results := make([]SearchResult, 0, limit)
-	seen := make(map[string]struct{}, limit)
+	// Allocate as matches arrive, independently of the requested limit.
+	results := []SearchResult{}
+	seen := make(map[string]struct{})
 	var identityIndex map[string]unifiedConversationIdentity
 	if identityStore != nil {
 		identityIndex = loadUnifiedIdentityIndex(identityStore)

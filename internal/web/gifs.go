@@ -165,7 +165,7 @@ func searchKlipyGIFs(ctx context.Context, query string, limit, page int) ([]gifS
 		return nil, false, fmt.Errorf("decode GIF search: %w", err)
 	}
 
-	results := make([]gifSearchResult, 0, min(limit, len(payload.Results)))
+	results := []gifSearchResult{}
 	for _, item := range payload.Results {
 		result, ok := parseKlipyGIFResult(item)
 		if !ok {
@@ -333,10 +333,7 @@ func downloadGIFMedia(ctx context.Context, rawURL string, limit int64) ([]byte, 
 		return nil, "", "", &gifDownloadError{statusCode: http.StatusBadRequest, message: err.Error(), cause: err}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, "", "", &gifDownloadError{statusCode: http.StatusBadRequest, message: err.Error(), cause: err}
-	}
+	req := mediaGET(ctx, parsed)
 	resp, err := gifHTTPClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -432,7 +429,7 @@ func validateKlipyMediaURL(rawURL string) (*url.URL, error) {
 		return nil, errors.New("GIF URL port is not allowed")
 	}
 	host := strings.ToLower(parsed.Hostname())
-	if host != "klipy.com" && !strings.HasSuffix(host, ".klipy.com") {
+	if strings.Contains(host, "..") || strings.HasPrefix(host, ".") || (host != "klipy.com" && !strings.HasSuffix(host, ".klipy.com")) {
 		return nil, errors.New("GIF URL host is not allowed")
 	}
 	return parsed, nil

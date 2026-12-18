@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"sort"
@@ -22,7 +24,8 @@ func main() {
 	person1 := flag.String("person1", "Max", "First person display name")
 	person2 := flag.String("person2", "", "Second person display name (default: matched name)")
 	timezone := flag.String("tz", "America/New_York", "Timezone")
-	password := flag.String("password", "", "Password hash for gate (empty = no gate)")
+	password := flag.String("password", "", "Precomputed pbkdf2-sha256$600000$salt_hex$key_hex verifier for the visual gate (empty = no gate)")
+	passwordStdin := flag.Bool("password-stdin", false, "Read a password line from stdin for the visual gate. HTML remains unencrypted.")
 	primary := flag.String("primary", "", "Primary CSS color")
 	secondary := flag.String("secondary", "", "Secondary CSS color")
 	accent := flag.String("accent", "", "Accent CSS color")
@@ -36,6 +39,30 @@ func main() {
 	if *name == "" || *output == "" {
 		flag.Usage()
 		os.Exit(1)
+	}
+
+	passwordHash := *password
+	if *passwordStdin {
+		if passwordHash != "" {
+			log.Fatal("choose either -password or -password-stdin")
+		}
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && err != io.EOF {
+			log.Fatalf("read password: %v", err)
+		}
+		passwordHash, err = viz.HashPassword(strings.TrimRight(line, "\r\n"))
+		if err != nil {
+			log.Fatalf("prepare password gate: %v", err)
+		}
+		if passwordHash == "" {
+			log.Fatal("-password-stdin requires a nonempty password")
+		}
+	}
+	if passwordHash != "" {
+		if _, err := (viz.VizConfig{PasswordHash: passwordHash}).PasswordGate(); err != nil {
+			log.Fatalf("invalid -password: %v. Use -password-stdin to generate a new verifier.", err)
+		}
+		log.Print("Visual password gate enabled. Anyone with the HTML file can read its unencrypted content.")
 	}
 
 	// Open the database
@@ -147,7 +174,7 @@ func main() {
 		AccentColor:     *accent,
 		BackgroundColor: *bg,
 		Timezone:        *timezone,
-		PasswordHash:    *password,
+		PasswordHash:    passwordHash,
 		Photos:          photos,
 	}
 

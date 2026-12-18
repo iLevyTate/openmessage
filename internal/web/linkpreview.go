@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
@@ -39,9 +40,9 @@ type LinkPreviewFetcher func(ctx context.Context, rawURL string) (*LinkPreview, 
 type LinkPreviewImageFetcher func(ctx context.Context, rawURL string) ([]byte, string, error)
 
 type linkPreviewCacheEntry struct {
-	preview   *LinkPreview
-	expiresAt time.Time
-	touchedAt time.Time
+	preview    *LinkPreview
+	expiresAt  time.Time
+	lastAccess uint64
 }
 
 type LinkPreviewService struct {
@@ -53,6 +54,8 @@ type LinkPreviewService struct {
 
 	mu    sync.Mutex
 	cache map[string]linkPreviewCacheEntry
+	// A clock tick can cover multiple hits on Windows. Keep LRU order under mu.
+	access uint64
 }
 
 func NewLinkPreviewService(logger zerolog.Logger) *LinkPreviewService {
@@ -67,6 +70,9 @@ func NewLinkPreviewService(logger zerolog.Logger) *LinkPreviewService {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
+			}
+			if !s.allowPrivateHosts {
+				return ensurePublicPreviewHost(req.Context(), req.URL)
 			}
 			return nil
 		},
@@ -129,6 +135,17 @@ func dialGuardedAddress(ctx context.Context, network, addr string, allowPrivate 
 	return nil, lastErr
 }
 
+// mediaGET keeps the vetted authority and path together. Serializing and
+// reparsing a user URL here would introduce a second interpretation of it.
+func mediaGET(ctx context.Context, target *url.URL) *http.Request {
+	return (&http.Request{
+		Method: http.MethodGet,
+		URL:    target,
+		Host:   target.Host,
+		Header: make(http.Header),
+	}).WithContext(ctx)
+}
+
 func (s *LinkPreviewService) Fetch(ctx context.Context, rawURL string) (*LinkPreview, error) {
 	normalizedURL, parsedURL, err := normalizeLinkPreviewURL(rawURL)
 	if err != nil {
@@ -144,10 +161,7 @@ func (s *LinkPreviewService) Fetch(ctx context.Context, rawURL string) (*LinkPre
 		return preview, nil
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, normalizedURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidLinkPreviewURL, err)
-	}
+	req := mediaGET(ctx, parsedURL)
 	req.Header.Set("User-Agent", "OpenMessage/1.0 (+https://openmessage.ai)")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml")
 
@@ -197,7 +211,7 @@ func (s *LinkPreviewService) Fetch(ctx context.Context, rawURL string) (*LinkPre
 }
 
 func (s *LinkPreviewService) FetchImage(ctx context.Context, rawURL string) ([]byte, string, error) {
-	normalizedURL, parsedURL, err := normalizeLinkPreviewURL(rawURL)
+	_, parsedURL, err := normalizeLinkPreviewURL(rawURL)
 	if err != nil {
 		return nil, "", err
 	}
@@ -207,10 +221,7 @@ func (s *LinkPreviewService) FetchImage(ctx context.Context, rawURL string) ([]b
 		}
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, normalizedURL, nil)
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrInvalidLinkPreviewURL, err)
-	}
+	req := mediaGET(ctx, parsedURL)
 	req.Header.Set("User-Agent", "OpenMessage/1.0 (+https://openmessage.ai)")
 	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,*/*;q=0.8")
 
@@ -269,7 +280,8 @@ func (s *LinkPreviewService) cached(rawURL string) *LinkPreview {
 		delete(s.cache, rawURL)
 		return nil
 	}
-	entry.touchedAt = time.Now()
+	s.access++
+	entry.lastAccess = s.access
 	s.cache[rawURL] = entry
 	return cloneLinkPreview(entry.preview)
 }
@@ -279,10 +291,11 @@ func (s *LinkPreviewService) store(rawURL string, preview *LinkPreview) {
 	defer s.mu.Unlock()
 	now := time.Now()
 	s.pruneExpiredLocked(now)
+	s.access++
 	s.cache[rawURL] = linkPreviewCacheEntry{
-		preview:   cloneLinkPreview(preview),
-		expiresAt: now.Add(s.ttl),
-		touchedAt: now,
+		preview:    cloneLinkPreview(preview),
+		expiresAt:  now.Add(s.ttl),
+		lastAccess: s.access,
 	}
 	s.evictIfNeededLocked()
 }
@@ -301,11 +314,11 @@ func (s *LinkPreviewService) evictIfNeededLocked() {
 	}
 	for len(s.cache) > s.maxEntries {
 		oldestURL := ""
-		var oldestTouched time.Time
+		var oldestTouched uint64
 		for rawURL, entry := range s.cache {
-			if oldestURL == "" || entry.touchedAt.Before(oldestTouched) {
+			if oldestURL == "" || entry.lastAccess < oldestTouched {
 				oldestURL = rawURL
-				oldestTouched = entry.touchedAt
+				oldestTouched = entry.lastAccess
 			}
 		}
 		if oldestURL == "" {
@@ -346,11 +359,17 @@ func normalizeLinkPreviewURL(raw string) (string, *url.URL, error) {
 }
 
 func ensurePublicPreviewHost(ctx context.Context, target *url.URL) error {
-	host := strings.ToLower(target.Hostname())
+	if target.User != nil || target.Opaque != "" || (target.Scheme != "http" && target.Scheme != "https") {
+		return ErrBlockedLinkPreviewURL
+	}
+	if port := target.Port(); port != "" && port != defaultPortForScheme(target.Scheme) {
+		return ErrBlockedLinkPreviewURL
+	}
+	host := strings.TrimSuffix(strings.ToLower(target.Hostname()), ".")
 	if host == "" {
 		return ErrInvalidLinkPreviewURL
 	}
-	if host == "localhost" || strings.HasSuffix(host, ".local") {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.Contains(host, "%") {
 		return ErrBlockedLinkPreviewURL
 	}
 
@@ -373,17 +392,35 @@ func ensurePublicPreviewHost(ctx context.Context, target *url.URL) error {
 	return nil
 }
 
+// These ranges can be global unicast to the IP library but are unsuitable
+// destinations for public previews, including translation to internal IPv4.
+var blockedPreviewPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
 func isPrivatePreviewIP(ip net.IP) bool {
-	if ip == nil {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return true
 	}
-	return ip.IsLoopback() ||
-		ip.IsPrivate() ||
-		ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() ||
-		ip.IsInterfaceLocalMulticast() ||
-		ip.IsUnspecified()
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return true
+	}
+	for _, prefix := range blockedPreviewPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }
 
 func extractLinkPreview(body []byte, baseURL *url.URL) (*LinkPreview, error) {

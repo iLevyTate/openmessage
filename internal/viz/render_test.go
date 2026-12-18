@@ -1,6 +1,7 @@
 package viz
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -172,28 +173,91 @@ func TestRenderHTMLBasic(t *testing.T) {
 }
 
 func TestRenderHTMLPasswordGate(t *testing.T) {
-	stats := minimalStats()
-	st := minimalStory()
+	const password = "  synthetic caf\u00e9  "
+	verifier, err := HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := HashPassword(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(verifier, "$")
+	if len(parts) != 4 || parts[0] != "pbkdf2-sha256" || parts[1] != "600000" ||
+		len(parts[2]) != 32 || len(parts[3]) != 64 {
+		t.Fatal("expected PBKDF2-SHA256 with 600000 iterations, a 128-bit salt and a 256-bit key")
+	}
+	if strings.Contains(second, parts[2]) || strings.Contains(second, parts[3]) {
+		t.Fatal("reusing a password must produce a fresh salt and verifier")
+	}
 	cfg := minimalConfig()
-	cfg.PasswordHash = "abc123def456"
-
-	html, err := RenderHTML(stats, st, cfg)
+	cfg.PasswordHash = verifier
+	html, err := RenderHTML(minimalStats(), minimalStory(), cfg)
 	if err != nil {
 		t.Fatalf("RenderHTML failed: %v", err)
 	}
-
 	s := string(html)
+	if strings.Contains(s, password) {
+		t.Fatal("password leaked into HTML")
+	}
+	for _, marker := range []string{"password-gate", "PBKDF2", "SHA-256", parts[1], parts[2], parts[3]} {
+		if !strings.Contains(s, marker) {
+			t.Fatal("missing password gate or PBKDF2 parameters")
+		}
+	}
 
-	// Must contain password gate elements
-	if !strings.Contains(s, "password-gate") {
-		t.Error("missing password-gate element")
-	}
-	if !strings.Contains(s, "abc123def456") {
-		t.Error("missing password hash in JS")
-	}
-	// Must have SubtleCrypto / SHA-256 reference
-	if !strings.Contains(s, "SHA-256") {
-		t.Error("missing SHA-256 reference for password hashing")
+	t.Run("WebCrypto", func(t *testing.T) {
+		node, err := exec.LookPath("node")
+		if err != nil {
+			t.Skip("Node.js is required to exercise the rendered browser code")
+		}
+		// Execute only the gate script rendered from this synthetic fixture.
+		_, gate, _ := strings.Cut(s, "id=\"password-gate\"")
+		_, script, _ := strings.Cut(gate, "<script>")
+		script, _, ok := strings.Cut(script, "</script>")
+		if !ok {
+			t.Fatal("missing password gate script")
+		}
+		const setup = `
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto').webcrypto;
+const window = {};
+const fields = { 'password-gate': {}, 'pw-input': {}, 'pw-error': {} };
+for (const field of Object.values(fields)) field.classList = new Set();
+const document = { getElementById: id => fields[id], addEventListener() {} };
+const setTimeout = () => {};
+`
+		const exercise = `
+(async () => {
+    fields['pw-input'].value = 'incorrect';
+    await window.checkPassword();
+    assert.equal(fields['password-gate'].classList.has('hidden'), false);
+    assert.equal(fields['pw-error'].classList.has('show'), true);
+    assert.equal(fields['pw-input'].value, '');
+    fields['pw-input'].value = '  synthetic caf\u00e9  ';
+    await window.checkPassword();
+    assert.equal(fields['password-gate'].classList.has('hidden'), true);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+`
+		cmd := exec.Command(node, "--input-type=commonjs", "-")
+		cmd.Stdin = strings.NewReader(setup + script + exercise)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Web Crypto verification failed: %v\n%s", err, out)
+		}
+	})
+}
+
+func TestRenderHTMLRejectsInvalidVerifier(t *testing.T) {
+	cfg := minimalConfig()
+	for _, verifier := range []string{
+		strings.Repeat("a", 64), // Legacy unsalted SHA-256.
+		"pbkdf2-sha256$1$" + strings.Repeat("a", 32) + "$" + strings.Repeat("b", 64),
+		"pbkdf2-sha256$600000$" + strings.Repeat("z", 32) + "$" + strings.Repeat("b", 64),
+	} {
+		cfg.PasswordHash = verifier
+		if html, err := RenderHTML(minimalStats(), minimalStory(), cfg); err == nil || len(html) != 0 {
+			t.Fatal("expected invalid password verifier to prevent rendering")
+		}
 	}
 }
 
@@ -201,7 +265,11 @@ func TestRenderHTMLNoPassword(t *testing.T) {
 	stats := minimalStats()
 	st := minimalStory()
 	cfg := minimalConfig()
-	cfg.PasswordHash = ""
+	empty, err := HashPassword("")
+	if err != nil || empty != "" {
+		t.Fatal("empty password must disable the gate")
+	}
+	cfg.PasswordHash = empty
 
 	html, err := RenderHTML(stats, st, cfg)
 	if err != nil {
@@ -211,7 +279,7 @@ func TestRenderHTMLNoPassword(t *testing.T) {
 	s := string(html)
 
 	// Should NOT contain password gate overlay
-	if strings.Contains(s, "password-overlay") {
+	if strings.Contains(s, "password-overlay") || strings.Contains(s, "PBKDF2") {
 		t.Error("password overlay should not be present when PasswordHash is empty")
 	}
 }
