@@ -390,6 +390,7 @@ type ingressObservation struct {
 var ErrIngressNotObserved = errors.New("whatsapp ingress: no lifecycle generation is accepting frames")
 
 type whatsappMessageIngressEnvelope struct {
+	MentionsMe  bool              `json:"mentions_me,omitempty"`
 	Kind        string            `json:"kind"`
 	ChatJID     string            `json:"chat_jid"`
 	SenderJID   string            `json:"sender_jid"`
@@ -552,6 +553,7 @@ type Bridge struct {
 	avatars                   map[string]avatarCacheEntry
 	unavailableRepairRequests map[string]time.Time
 	recentlyLeftGroups        map[string]time.Time
+	v2GroupLeaves             bool
 	convWriteMu               sync.Mutex
 	groupReconcileMu          sync.Mutex
 	groupSyncTasksMu          sync.Mutex
@@ -2315,6 +2317,43 @@ func (b *Bridge) EditMessage(conversationID, targetMessageID, newBody string) (*
 	})
 }
 
+// SetV2GroupLeaves keeps asynchronous GroupInfo echoes from deleting
+// legacy history on a v2-primary daemon. Set before starting the adapter.
+func (b *Bridge) SetV2GroupLeaves(enabled bool) {
+	b.mu.Lock()
+	b.v2GroupLeaves = enabled
+	b.mu.Unlock()
+}
+
+// LeaveGroupV2 uses only the currently paired, connected client. Never
+// normalize through the legacy conversation store or delete legacy history.
+func (b *Bridge) LeaveGroupV2(ctx context.Context, remoteID string, expectedAccount *string) error {
+	jid, err := parseConversationJID(remoteID)
+	if err != nil || jid.Server != watypes.GroupServer || jid.User == "" || "whatsapp:"+jid.String() != remoteID {
+		return errors.New("invalid WhatsApp group")
+	}
+	cli := b.currentSendClient()
+	if cli == nil || cli.Store == nil || cli.Store.ID == nil || cli.Store.ID.User == "" ||
+		(expectedAccount != nil && *expectedAccount != cli.Store.ID.String()) {
+		return errors.New("WhatsApp account unavailable or changed")
+	}
+	if b.shouldSuppressLeftGroup(remoteID) {
+		return errors.New("already left this WhatsApp group")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := leaveGroup(cli, ctx, jid); err != nil {
+		b.reportConnectionError(err)
+		return fmt.Errorf("leave WhatsApp group: %w", err)
+	}
+	b.markLeftGroup(remoteID)
+	b.invalidateGroupCache(remoteID)
+	return nil
+}
+
 func (b *Bridge) LeaveGroup(conversationID string) error {
 	if strings.TrimSpace(conversationID) == "" {
 		return errors.New("conversation_id is required")
@@ -2768,6 +2807,7 @@ func (b *Bridge) captureMessageIngress(evt *waevents.Message, chatJID watypes.JI
 		IsGroup:     evt.Info.IsGroup,
 		PushName:    evt.Info.PushName,
 		Mentions:    mentions,
+		MentionsMe:  !evt.Info.IsFromMe && b.messageMentionsOwnAccount(mentionMessage),
 		ProtoB64:    protoBytes,
 	})
 	if err != nil {
@@ -4001,6 +4041,12 @@ func (b *Bridge) getConversationLocked(conversationID string) (*db.Conversation,
 
 func (b *Bridge) deleteConversationLocked(conversationID string) error {
 	if b == nil || b.store == nil {
+		return nil
+	}
+	b.mu.RLock()
+	primary := b.v2GroupLeaves
+	b.mu.RUnlock()
+	if primary {
 		return nil
 	}
 	b.convWriteMu.Lock()

@@ -24,6 +24,9 @@ func (s *Source) ListConversations(limit int) ([]*db.Conversation, error) {
 	}
 	mapped := make([]*db.Conversation, 0, len(conversations))
 	for _, conversation := range conversations {
+		if conversation.LeftGroup() {
+			continue
+		}
 		dto, err := s.mapConversation(conversation, accounts)
 		if err != nil {
 			return nil, err
@@ -53,6 +56,9 @@ func (s *Source) SearchConversationsByMetadata(query string, limit int) ([]*db.C
 	}
 	mapped := make([]*db.Conversation, 0, len(conversations))
 	for _, conversation := range conversations {
+		if conversation.LeftGroup() {
+			continue
+		}
 		dto, err := s.mapConversation(conversation, accounts)
 		if err != nil {
 			return nil, err
@@ -70,7 +76,7 @@ func (s *Source) GetConversation(id string) (*db.Conversation, error) {
 		return nil, err
 	}
 	conversation, err := s.store.GetConversation(s.resolveConversationID(id))
-	if errors.Is(err, sqlite.ErrNotFound) {
+	if errors.Is(err, sqlite.ErrNotFound) || (err == nil && conversation.LeftGroup()) {
 		return nil, sql.ErrNoRows
 	}
 	if err != nil {

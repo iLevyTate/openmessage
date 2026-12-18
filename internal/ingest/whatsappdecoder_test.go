@@ -56,6 +56,7 @@ func TestWhatsAppDecoderMessageFrameTable(t *testing.T) {
 
 	plainEnvelope := waBaseMessageEnvelope()
 	plainEnvelope.MessageID = "plain-message"
+	plainEnvelope.MentionsMe = true
 	plainEnvelope.Mentions = map[string]string{
 		"14155550300@s.whatsapp.net": "Ada Lovelace",
 	}
@@ -114,6 +115,9 @@ func TestWhatsAppDecoderMessageFrameTable(t *testing.T) {
 				message := event.Message
 				if message.RemoteConversationID != "whatsapp:"+waCanonicalChatJID {
 					t.Fatalf("remote conversation ID = %q, want capture-time JID byte-for-byte", message.RemoteConversationID)
+				}
+				if !message.MentionsMe || message.FromHistory {
+					t.Fatal("lost explicit own-account mention on live message")
 				}
 				if message.RemoteMessageID != "plain-message" || message.ClientRequestID != "" {
 					t.Fatalf("message IDs = (%q, %q), want (plain-message, empty client request)", message.RemoteMessageID, message.ClientRequestID)
@@ -442,6 +446,9 @@ func TestWhatsAppDecoderHistorySyncTwoMessages(t *testing.T) {
 			t.Fatalf("history event %d = %+v, want MessageEvent", index, event)
 		}
 		message := event.Message
+		if !message.FromHistory {
+			t.Fatal("history import would emit a live notification")
+		}
 		if message.RemoteConversationID != "whatsapp:"+waCanonicalChatJID ||
 			message.RemoteMessageID != wantIDs[index] || message.Body != wantBodies[index] ||
 			message.Direction != wantDirections[index] || message.ClientRequestID != "" {

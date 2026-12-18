@@ -390,6 +390,7 @@ func RunServe(logger zerolog.Logger, args ...string) error {
 	if !isDemo && transports {
 		whatsappBridge, initialized := initializeWhatsAppForServe(logger, a.InitializeWhatsApp)
 		if initialized {
+			whatsappBridge.SetV2GroupLeaves(v2Primary)
 			whatsappLifecycle = whatsappadapter.New(whatsappAccountID, whatsappBridge)
 			a.SetWhatsAppLifecycleNotifier(whatsappLifecycle)
 			if stack != nil {
@@ -751,6 +752,15 @@ func RunServe(logger zerolog.Logger, args ...string) error {
 	}
 
 	v2Options := v2SendWebOptions(stack, v2Send)
+	if v2Primary && v2Options != nil && whatsappLifecycle != nil {
+		v2Options.LeaveWhatsAppGroup = func(ctx context.Context, account sqlite.Account, remoteID string) error {
+			client := a.GetWhatsApp()
+			if account.AccountID != whatsappAccountID || client == nil {
+				return errors.New("WhatsApp account unavailable")
+			}
+			return client.LeaveGroupV2(ctx, remoteID, account.RemoteAccountID)
+		}
+	}
 	v2IngestCounters := v2IngestCountersProvider(stack)
 	// Demo data is a frozen fixture; judging its silence would only report a
 	// demo platform as stalled.

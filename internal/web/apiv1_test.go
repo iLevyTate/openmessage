@@ -476,6 +476,10 @@ func TestMarkReadSkipsLegacyMirrorOnV2Primary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	legacy, err := ts.store.GetConversation("google-thread-1")
+	if err != nil || legacy.UnreadCount != 3 {
+		t.Fatalf("primary read modified legacy conversation: %+v, err=%v", legacy, err)
+	}
 	if len(accounts) != 0 {
 		t.Fatalf("v2 accounts = %+v, want none: the legacy mirror ran on a v2-primary daemon", accounts)
 	}

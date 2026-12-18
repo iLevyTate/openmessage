@@ -86,13 +86,17 @@ func (s *Source) mapConversation(
 		// threads render blank and unfindable in every conversation list.
 		name = directPeerName(infos)
 	}
+	unread, err := s.store.UnreadMessageCount(conversation.AccountID, conversation.ConversationID)
+	if err != nil {
+		return nil, err
+	}
 	mapped := &db.Conversation{
 		ConversationID:   conversation.ConversationID,
 		Name:             name,
 		IsGroup:          conversation.Kind == sqlite.ConversationKindGroup,
 		Participants:     participants,
 		LastMessageTS:    conversation.LastMessageAtMS,
-		UnreadCount:      0,
+		UnreadCount:      unread,
 		SourcePlatform:   platformForBridgeKey(account.BridgeKey),
 		IsFavorite:       conversation.IsFavorite,
 		NotificationMode: string(conversation.NotificationMode),

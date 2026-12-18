@@ -4,23 +4,6 @@ const { test, expect } = require('@playwright/test');
 
 const hikingDraft = 'Count me in for Saturday! Lands End trail looks clear — 62°F and sunny. Want me to bring snacks?';
 
-// These are user-visible legacy capabilities that the live v2-primary surface
-// does not currently preserve. Keep each regression named (rather than making
-// its assertion less strict) so the primary follow-up can re-enable the exact
-// contract when the product supports it again.
-const primaryRegressionSpecs = new Set([
-  // These controls submit v2 conversation IDs to handlers whose mutation
-  // dependencies are still the legacy store, so the primary read model cannot
-  // observe (and in several cases cannot resolve) the mutation.
-  'lets you leave a WhatsApp group from the thread header',
-  'favorites conversations from the header and row context menu',
-  'forwards text and media messages',
-  'supports mentions-only notifications from the conversation context menu',
-  // Draft display/deletion still use the legacy fixture successfully, but the
-  // primary router intentionally rejects /api/drafts/send in favor of v2 outbox.
-  'sends an AI draft from the thread banner',
-]);
-
 async function openConversation(page, name) {
   await page.locator('#conversation-list .convo-name').getByText(name, { exact: true }).first().click();
   await expect(page.locator('#chat-header-name')).toHaveText(name);
@@ -108,11 +91,7 @@ async function installFakeNotifications(page) {
   });
 }
 
-test.beforeEach(async ({ page, request }, testInfo) => {
-  test.fixme(
-    primaryRegressionSpecs.has(testInfo.title),
-    'PRIMARY REGRESSION: the v2-primary product does not currently preserve this user-facing contract',
-  );
+test.beforeEach(async ({ page, request }) => {
   await request.post('/_e2e/drafts', {
     data: {
       body: hikingDraft,
@@ -763,17 +742,30 @@ test('lets you scroll the platforms screen when pairing cards expand', async ({ 
     .toBeGreaterThan(30);
 });
 
-test('lets you leave a WhatsApp group from the thread header', async ({ page }) => {
-  page.on('dialog', (dialog) => dialog.accept());
-
+test('lets you leave a WhatsApp group from the thread header', async ({ page, request }) => {
+  const fixture = await request.post('/_e2e/leave-fixture');
+  expect(fixture.ok()).toBeTruthy();
+  const group = await fixture.json();
+  await page.reload();
   await page.getByRole('button', { name: /WhatsApp 7/i }).click();
-  await openConversation(page, 'Weekend Hiking Group');
+  await openConversation(page, 'Demo Hiking Group');
 
-  await expect(page.locator('#chat-header-leave-group-btn')).toBeVisible();
-  await page.locator('#chat-header-leave-group-btn').click();
+  const leaves = [];
+  page.on('request', req => {
+    if (req.url().endsWith('/api/whatsapp/leave-group')) leaves.push(req.postDataJSON());
+  });
+  const button = page.locator('#chat-header-leave-group-btn');
+  await expect(button).toBeVisible();
+  page.once('dialog', dialog => dialog.dismiss());
+  await button.click();
+  expect(leaves).toHaveLength(0);
+  page.once('dialog', dialog => dialog.accept());
+  await button.click();
 
   await expect(page.locator('#thread-feedback')).toContainText('Left WhatsApp group.');
-  await expect(page.locator('#conversation-list')).not.toContainText('Weekend Hiking Group');
+  expect(leaves).toEqual([group]);
+  await expect(page.locator('#conversation-list')).not.toContainText('Demo Hiking Group');
+  await expect(page.locator('#conversation-list')).toContainText('Weekend Hiking Group');
   await expect(page.getByRole('button', { name: /WhatsApp 6/i })).toBeVisible();
 });
 
@@ -1279,9 +1271,11 @@ test('keeps sidebar search and tabs tightly stacked', async ({ page }) => {
 });
 
 test('favorites conversations from the header and row context menu', async ({ page, request }) => {
-  await request.post('/api/conversations/conv1/favorite', { data: { favorite: false } });
-  await request.post('/api/conversations/conv2/favorite', { data: { favorite: false } });
-  await request.post('/api/mark-read', { data: { conversation_id: 'conv2' } });
+  const marcusID = await conversationIDNamed(page, 'Marcus Johnson');
+  for (const id of [await conversationIDNamed(page, 'Sarah Chen'), marcusID]) {
+    expect((await request.post(`/api/conversations/${encodeURIComponent(id)}/favorite`, { data: { favorite: false } })).ok()).toBe(true);
+  }
+  expect((await request.post('/api/mark-read', { data: { conversation_id: marcusID } })).ok()).toBe(true);
   await page.reload();
 
   await openConversation(page, 'Sarah Chen');
@@ -1291,7 +1285,7 @@ test('favorites conversations from the header and row context menu', async ({ pa
       body: `Favorite badge check ${Date.now()}`,
       sender_name: 'Marcus Johnson',
       sender_number: '+12125550106',
-      timestamp_ms: 1738956601000,
+      timestamp_ms: Date.now(),
     },
   });
 
@@ -1326,6 +1320,7 @@ test('favorites conversations from the header and row context menu', async ({ pa
   await marcusFavorite.click();
   await expect(page.locator('#chat-header-name')).toHaveText('Marcus Johnson');
   await expect(marcusFavorite).toHaveClass(/active/);
+  await expect(marcusFavorite.locator('.favorite-unread')).toHaveCount(0);
 
   await page.locator('#chat-header-favorite-btn').click();
   await expect(page.locator('#favorites-rail .favorite-chip[title="Marcus Johnson"]')).toHaveCount(0);
@@ -2836,6 +2831,29 @@ test('new message surfaces existing routes for the same number', async ({ page }
   await expect(page.locator('#new-msg-go')).toContainText('Open SMS route');
 });
 
+test('forward targets wait for the sending mode before accepting a click', async ({ page }) => {
+  let releaseStatus;
+  const ready = new Promise(resolve => { releaseStatus = resolve; });
+  await page.route('**/api/status', async route => {
+    await ready;
+    await route.continue();
+  });
+  const target = page.locator('#forward-list .forward-target').filter({ hasText: 'Marcus Johnson' });
+  try {
+    await page.reload();
+    await openConversation(page, 'Sarah Chen');
+    const message = page.locator('#messages-area .msg').filter({ hasText: 'There is a new Thai place on Valencia' }).first();
+    await message.hover();
+    await message.locator('.action-forward').click();
+    await page.locator('#forward-search').fill('Marcus');
+    await expect(target).toBeDisabled();
+  } finally {
+    releaseStatus();
+  }
+  await expect(target).toBeEnabled();
+  await expect(page.locator('#forward-search')).toHaveValue('Marcus');
+});
+
 test('forwards text and media messages', async ({ page }) => {
   const textToForward = 'There is a new Thai place on Valencia';
 
@@ -2858,6 +2876,7 @@ test('forwards text and media messages', async ({ page }) => {
   await expect(page.locator('#chat-header-source .chat-route-tab.active')).toContainText('WhatsApp');
   const mediaMessage = page.locator('#messages-area .msg').filter({ hasText: 'Lisbon photo' }).last();
   await expect(mediaMessage.locator('img[src*="/api/media/"]')).toBeVisible();
+  await expect(mediaMessage.locator('img[src*="/api/media/"]')).toHaveJSProperty('naturalWidth', 1);
   await mediaMessage.click({ button: 'right' });
   await page.locator('#context-menu .context-menu-item[data-action="forward-message"]').click();
 
@@ -2870,6 +2889,7 @@ test('forwards text and media messages', async ({ page }) => {
   await openConversation(page, 'Taylor Price');
   const forwardedMedia = page.locator('#messages-area .msg').filter({ hasText: 'Lisbon photo' }).last();
   await expect(forwardedMedia.locator('img[src*="/api/media/"]')).toBeVisible();
+  await expect(forwardedMedia.locator('img[src*="/api/media/"]')).toHaveJSProperty('naturalWidth', 1);
 });
 
 test('does not offer to forward the placeholder of a missing attachment', async ({ page }) => {
@@ -4972,6 +4992,8 @@ test('favorites GIFs in the compose picker', async ({ page }) => {
 
 test('accepts dropped files in the compose box', async ({ page }) => {
   await openConversation(page, 'Taylor Price');
+  // A synthetic drop bypasses the browser's route readiness check on dragover.
+  await expect(page.locator('#attach-btn')).toBeEnabled();
   await page.locator('#compose-bar').evaluate((composeBar) => {
     const dataTransfer = new DataTransfer();
     dataTransfer.items.add(new File(['hello from drop'], 'dropped-note.txt', { type: 'text/plain' }));
@@ -5886,7 +5908,7 @@ test('lets you mute a thread from the header notification menu', async ({ page, 
 
 test('supports mentions-only notifications from the conversation context menu', async ({ page, request }) => {
   const mutedInbound = `Checking in ${Date.now()}`;
-  const mentionInbound = `Checking in ${Date.now()}`;
+  const mentionInbound = `Explicit mention ${Date.now()}`;
   const marcusRow = page.locator('#conversation-list .convo-item').filter({ hasText: 'Marcus Johnson' }).first();
 
   await installFakeNotifications(page);
@@ -5898,7 +5920,10 @@ test('supports mentions-only notifications from the conversation context menu', 
   await expect(page.locator('#thread-feedback')).toContainText('Notifications set to mentions.');
   await expect(marcusRow.locator('.notification-mode-badge')).toContainText('@');
 
-  await request.post('/_e2e/messages', {
+  const id = await conversationIDNamed(page, 'Marcus Johnson');
+  const ordinaryFetch = page.waitForResponse(res =>
+    res.url().includes(`/api/conversations/${encodeURIComponent(id)}/messages-around?`) && res.ok());
+  const ordinary = await request.post('/_e2e/messages', {
     data: {
       body: mutedInbound,
       conversation_id: 'conv2',
@@ -5907,9 +5932,11 @@ test('supports mentions-only notifications from the conversation context menu', 
     },
   });
 
+  expect(ordinary.ok()).toBe(true);
+  await ordinaryFetch;
   await expect.poll(async () => page.evaluate(() => window.__openMessageNotifications.length)).toBe(0);
 
-  await request.post('/_e2e/messages', {
+  const mention = await request.post('/_e2e/messages', {
     data: {
       body: mentionInbound,
       conversation_id: 'conv2',
@@ -5921,6 +5948,13 @@ test('supports mentions-only notifications from the conversation context menu', 
 
   await expect.poll(async () => page.evaluate(() => window.__openMessageNotifications.length)).toBe(1);
   await expect.poll(async () => page.evaluate(() => window.__openMessageNotifications[0]?.body || '')).toBe(mentionInbound);
+  expect(mention.ok()).toBe(true);
+  const { v2_message_id: messageID } = await mention.json();
+  expect(await page.evaluate(() => window.__openMessageNotifications[0].tag)).toBe(`openmessage:${messageID}`);
+  const reset = await request.post(`/api/conversations/${encodeURIComponent(id)}/notification-mode`, {
+    data: { notification_mode: 'all' },
+  });
+  expect(reset.ok()).toBe(true);
 });
 
 test('supports message right-click actions', async ({ page }) => {
@@ -6274,10 +6308,21 @@ test('sends an AI draft from the thread banner', async ({ page }) => {
   await openConversation(page, 'Sarah Chen');
   await expect(page.locator('.draft-banner')).toHaveCount(1);
   await page.locator('.draft-text').fill(draftReply);
+  const submissions = [];
+  page.on('request', req => {
+    if (req.url().endsWith('/api/v1/outbox/drafts') || req.url().endsWith('/api/drafts/send')) {
+      submissions.push(req.url());
+    }
+  });
   await page.locator('.draft-send-btn').click();
 
   await expect(page.locator('.draft-banner')).toHaveCount(0);
   await expect(page.locator('#messages-area')).toContainText(draftReply);
+  expect(submissions).toEqual([expect.stringMatching(/\/api\/v1\/outbox\/drafts$/)]);
+  await page.reload();
+  await openConversation(page, 'Sarah Chen');
+  await expect(page.locator('#messages-area .msg').filter({ hasText: draftReply })).toHaveCount(1);
+  await expect(page.locator('.draft-banner')).toHaveCount(0);
 });
 
 test('discards an AI draft from the thread banner', async ({ page }) => {
@@ -14599,8 +14644,8 @@ test('supports ArrowUp edit on Signal and leaves unsupported platforms and expir
     tailFetchCount += 1;
     if (tailFetchCount === 1) {
       const resp = await route.fetch();
-      await route.fulfill({ response: resp });
-      await request.post('/_e2e/messages', {
+      // Insert while the old response is in flight, before ArrowUp can consume it.
+      const inserted = await request.post('/_e2e/messages', {
         data: {
           conversation_id: 'signal:b2b98e48-2222-4000-a000-000000000002',
           body: newerDuringReloadMsg,
@@ -14610,6 +14655,8 @@ test('supports ArrowUp edit on Signal and leaves unsupported platforms and expir
           status: 'sent',
         },
       });
+      expect(inserted.ok()).toBe(true);
+      await route.fulfill({ response: resp });
       return;
     }
     await route.continue();

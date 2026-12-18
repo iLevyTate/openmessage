@@ -76,7 +76,7 @@ func TestSignalDecoderGoldenEnvelopes(t *testing.T) {
 	}{
 		{
 			name: "inbound direct prefers e164 source and displays body",
-			line: `{"account":"+15551230000","envelope":{"source":"11111111-2222-3333-4444-555555555555","sourceNumber":"+15551234567","sourceName":"Taylor","timestamp":1700000000123,"dataMessage":{"timestamp":1700000000123,"message":"  hello from Signal  "}}}`,
+			line: `{"account":"+15551230000","envelope":{"source":"11111111-2222-3333-4444-555555555555","sourceNumber":"+15551234567","sourceName":"Taylor","timestamp":1700000000123,"dataMessage":{"timestamp":1700000000123,"message":"  hello from Signal  ","mentions":[{"recipientNumber":"+15551230000"}]}}}`,
 			want: []bridge.Event{{
 				Kind: bridge.EventMessage,
 				Message: &bridge.MessageEvent{
@@ -89,6 +89,7 @@ func TestSignalDecoderGoldenEnvelopes(t *testing.T) {
 					Sender:      bridge.IdentityRef{Raw: "+15551234567", Name: "Taylor"},
 					Direction:   "incoming",
 					Body:        "hello from Signal",
+					MentionsMe:  true,
 					Attachments: []bridge.Attachment{},
 					OccurredAt:  time.UnixMilli(directTimestamp),
 				},
@@ -96,7 +97,7 @@ func TestSignalDecoderGoldenEnvelopes(t *testing.T) {
 		},
 		{
 			name: "inbound ACI group attachment uses raw id and placeholder",
-			line: `{"account":"+15551230000","envelope":{"sourceServiceId":"11111111-2222-3333-4444-555555555555","sourceName":"ACI Taylor","timestamp":1700000001123,"dataMessage":{"timestamp":1700000001123,"groupInfo":{"groupId":"group-token","groupName":"Friends"},"attachments":[{"contentType":"video/mp4","id":"att-42","filename":"clip.mp4"}]}}}`,
+			line: `{"account":"+15551230000","envelope":{"sourceServiceId":"11111111-2222-3333-4444-555555555555","sourceName":"ACI Taylor","timestamp":1700000001123,"dataMessage":{"timestamp":1700000001123,"groupInfo":{"groupId":"group-token","groupName":"Friends"},"mentions":[{"number":"+15551239999"}],"attachments":[{"contentType":"video/mp4","id":"att-42","filename":"clip.mp4"}]}}}`,
 			want: []bridge.Event{{
 				Kind: bridge.EventMessage,
 				Message: &bridge.MessageEvent{

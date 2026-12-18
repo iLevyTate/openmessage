@@ -104,6 +104,7 @@ const defaultWorkerRetryInterval = 30 * time.Second
 // Worker drains durable inbox records and applies normalized events without
 // touching the legacy store.
 type Worker struct {
+	incoming  IncomingPublisher
 	store     *sqlite.Store
 	messages  *sqlite.MessageRepository
 	reactions *sqlite.ReactionRepository
@@ -213,9 +214,20 @@ func NewWorker(config WorkerConfig) (*Worker, error) {
 // Counters returns the worker's shared per-account counter set.
 func (w *Worker) Counters() *Counters { return w.counters }
 
+// IncomingPublisher invalidates one committed v2 message. The publisher
+// receives only canonical keys and the receiving account's mention flag.
+type IncomingPublisher interface {
+	PublishIncomingMessage(conversationID, messageID string, mentionsMe bool)
+}
+
 // Run performs a startup crash-recovery drain, then consumes non-blocking sink
 // notifications. Only one Run call may be active at a time.
 func (w *Worker) Run(ctx context.Context) error {
+	return w.RunWithIncoming(ctx, nil)
+}
+
+// RunWithIncoming enables notifications after recovery, only for new live rows.
+func (w *Worker) RunWithIncoming(ctx context.Context, incoming IncomingPublisher) error {
 	if ctx == nil {
 		return fmt.Errorf("run ingest worker: context is nil")
 	}
@@ -242,6 +254,8 @@ func (w *Worker) Run(ctx context.Context) error {
 	defer retry.Stop()
 
 	w.drain(ctx)
+	w.incoming = incoming
+	defer func() { w.incoming = nil }()
 	for {
 		select {
 		case <-ctx.Done():
@@ -733,6 +747,7 @@ func (w *Worker) applyEvents(
 			continue
 		}
 		var projection sqlite.MessageProjection
+		var notify bool
 		if history && contradicted[v2keys.NormalizeRemoteConversationID(string(platform), event.Message.RemoteConversationID)] {
 			w.counters.account(accountID).historySkipped.Add(1)
 			continue
@@ -791,6 +806,13 @@ func (w *Worker) applyEvents(
 				}
 				continue
 			}
+			m := projection.Message
+			if w.incoming != nil && m.Direction == sqlite.MessageDirectionIncoming && !event.Message.FromHistory && !event.Message.Sender.IsSelf {
+				// Upsert also accepts duplicate deliveries and envelope replays.
+				// Fail closed for notifications if the prior position is unknown.
+				_, priorErr := w.messages.GetMessageByRemote(ctx, m.AccountID, m.ConversationID, m.RemoteMessageID)
+				notify = errors.Is(priorErr, sqlite.ErrNotFound)
+			}
 			if messageCount == 0 {
 				if err := w.messages.ProjectMessage(ctx, projection); err != nil {
 					return false, err
@@ -828,6 +850,9 @@ func (w *Worker) applyEvents(
 			projection.Message.OccurredAtMS,
 		); err != nil {
 			return false, err
+		}
+		if notify {
+			w.incoming.PublishIncomingMessage(projection.Message.ConversationID, projection.Message.MessageID, event.Message.MentionsMe)
 		}
 		if platform == bridge.PlatformGoogle {
 			key := reactionRemoteTargetKey(

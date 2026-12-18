@@ -4447,6 +4447,11 @@ func (m *signalDataMessage) displayBody() string {
 	})
 }
 
+// MentionsAccount uses the same normalized target addresses as legacy live delivery.
+func (m *signalDataMessage) MentionsAccount(account string) bool {
+	return m != nil && signalMentionsMe(m.Mentions, account)
+}
+
 // DisplayBody applies the retained visible-body/placeholder semantics.
 func (m *signalDataMessage) DisplayBody() string {
 	return m.displayBody()

@@ -416,7 +416,11 @@ func (s *v2Stack) Start(
 	}
 	go func() {
 		defer runWG.Done()
-		if err := s.worker.Run(runCtx); err != nil && !errors.Is(err, context.Canceled) {
+		var incoming ingest.IncomingPublisher
+		if v2Primary {
+			incoming, _ = events.(ingest.IncomingPublisher)
+		}
+		if err := s.worker.RunWithIncoming(runCtx, incoming); err != nil && !errors.Is(err, context.Canceled) {
 			s.logger.Error().Err(err).Msg("V2 ingest worker stopped")
 		}
 	}()
