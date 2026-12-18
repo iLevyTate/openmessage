@@ -819,7 +819,7 @@ h3 { font-size: clamp(1.3rem, 2.5vw, 1.8rem); line-height: 1.3; }
 </head>
 <body>
 
-{{if .Config.PasswordHash}}
+{{with .Config.PasswordGate}}
 <!-- Password Gate -->
 <div class="password-overlay" id="password-gate">
     <h2>Enter the password</h2>
@@ -829,19 +829,31 @@ h3 { font-size: clamp(1.3rem, 2.5vw, 1.8rem); line-height: 1.3; }
 </div>
 <script>
 (function() {
-    var expectedHash = '{{.Config.PasswordHash}}';
+    var expectedHash = '{{.Hash}}';
+    var salt = Uint8Array.from('{{.Salt}}'.match(/../g), function(pair) { return parseInt(pair, 16); });
+    var iterations = {{.Iterations}};
 
     window.checkPassword = async function() {
         var input = document.getElementById('pw-input').value;
-        var encoder = new TextEncoder();
-        var data = encoder.encode(input);
-        var hashBuf = await crypto.subtle.digest('SHA-256', data);
+        var hashBuf;
+        try {
+            var key = await crypto.subtle.importKey('raw', new TextEncoder().encode(input), 'PBKDF2', false, ['deriveBits']);
+            hashBuf = await crypto.subtle.deriveBits({
+                name: 'PBKDF2', hash: 'SHA-256', salt: salt, iterations: iterations
+            }, key, 256);
+        } catch (err) {
+            var error = document.getElementById('pw-error');
+            error.textContent = 'Password verification unavailable. Use a browser with Web Crypto.';
+            error.classList.add('show');
+            return;
+        }
         var hashArr = Array.from(new Uint8Array(hashBuf));
         var hashHex = hashArr.map(function(b) { return b.toString(16).padStart(2, '0'); }).join('');
 
         if (hashHex === expectedHash) {
             document.getElementById('password-gate').classList.add('hidden');
         } else {
+            document.getElementById('pw-error').textContent = 'Incorrect password';
             document.getElementById('pw-error').classList.add('show');
             document.getElementById('pw-input').value = '';
             setTimeout(function() {

@@ -2,11 +2,9 @@ import { createCipheriv, randomBytes } from "node:crypto";
 import { put } from "@vercel/blob";
 import { NextResponse } from "next/server";
 
-const allowedInterests = new Set(["", "mac-app", "whatsapp", "signal", "mcp", "general"]);
+import { isValidEmail } from "./email.mjs";
 
-function isValidEmail(value) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-}
+const allowedInterests = new Set(["", "mac-app", "whatsapp", "signal", "mcp", "general"]);
 
 export async function POST(request) {
   let payload;
@@ -17,7 +15,7 @@ export async function POST(request) {
     return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
   }
 
-  const email = `${payload?.email || ""}`.trim().toLowerCase();
+  const email = typeof payload?.email === "string" ? payload.email.trim().toLowerCase() : "";
   const interest = `${payload?.interest || ""}`.trim();
   const website = `${payload?.website || ""}`.trim();
   const blobToken = process.env.BLOB_READ_WRITE_TOKEN;

@@ -24,7 +24,7 @@ func renderStoryTool() mcp.Tool {
 		mcp.WithString("person1", mcp.Description("First person's display name (default: 'Max')")),
 		mcp.WithString("person2", mcp.Description("Second person's display name (default: matched name)")),
 		mcp.WithString("timezone", mcp.Description("Timezone for heatmap and dates (default: America/New_York)")),
-		mcp.WithString("password", mcp.Description("Password to protect the viz (SHA-256 hashed client-side). Empty = no gate.")),
+		mcp.WithString("password", mcp.Description("Optional visual password gate. The HTML remains readable without encryption. Leave empty to omit the gate.")),
 		mcp.WithString("primary_color", mcp.Description("Primary CSS color for person2 (e.g. '#be123c')")),
 		mcp.WithString("secondary_color", mcp.Description("Secondary CSS color for person1 (e.g. '#d97706')")),
 		mcp.WithString("accent_color", mcp.Description("Accent CSS color (e.g. '#fbbf24')")),
@@ -103,6 +103,10 @@ func renderStoryHandler(a *app.App) server.ToolHandlerFunc {
 			}
 		}
 
+		passwordHash, err := viz.HashPassword(strArg(args, "password"))
+		if err != nil {
+			return errorResult(fmt.Sprintf("prepare password gate: %v", err)), nil
+		}
 		config := viz.VizConfig{
 			Person1:         person1,
 			Person2:         person2,
@@ -111,7 +115,7 @@ func renderStoryHandler(a *app.App) server.ToolHandlerFunc {
 			AccentColor:     strArg(args, "accent_color"),
 			BackgroundColor: strArg(args, "background_color"),
 			Timezone:        tzName,
-			PasswordHash:    hashPassword(strArg(args, "password")),
+			PasswordHash:    passwordHash,
 		}
 
 		// Encode photos: photo_paths (curated list) takes priority over photos_dir
@@ -184,7 +188,7 @@ func renderStoryHandler(a *app.App) server.ToolHandlerFunc {
 		)
 
 		if config.PasswordHash != "" {
-			summary += "Password gate: enabled\n"
+			summary += "Visual password gate enabled. HTML content remains unencrypted.\n"
 		}
 		if len(config.Photos) > 0 {
 			summary += fmt.Sprintf("Photos: %d\n", len(config.Photos))

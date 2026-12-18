@@ -2,8 +2,6 @@ package tools
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"os"
 	"regexp"
@@ -26,7 +24,7 @@ func generateVizTool() mcp.Tool {
 		mcp.WithString("person1", mcp.Description("First person's display name (default: 'Max')")),
 		mcp.WithString("person2", mcp.Description("Second person's display name (default: matched name)")),
 		mcp.WithString("timezone", mcp.Description("Timezone for heatmap and dates (default: America/New_York)")),
-		mcp.WithString("password", mcp.Description("Password to protect the viz (will be SHA-256 hashed client-side). Empty = no gate.")),
+		mcp.WithString("password", mcp.Description("Optional visual password gate. The HTML remains readable without encryption. Leave empty to omit the gate.")),
 		mcp.WithString("primary_color", mcp.Description("Primary CSS color for person2 (e.g. '#be123c')")),
 		mcp.WithString("secondary_color", mcp.Description("Secondary CSS color for person1 (e.g. '#d97706')")),
 		mcp.WithString("accent_color", mcp.Description("Accent CSS color (e.g. '#fbbf24')")),
@@ -111,6 +109,10 @@ func generateVizHandler(a *app.App) server.ToolHandlerFunc {
 			}
 		}
 
+		passwordHash, err := viz.HashPassword(strArg(args, "password"))
+		if err != nil {
+			return errorResult(fmt.Sprintf("prepare password gate: %v", err)), nil
+		}
 		config := viz.VizConfig{
 			Person1:         person1,
 			Person2:         person2,
@@ -119,7 +121,7 @@ func generateVizHandler(a *app.App) server.ToolHandlerFunc {
 			AccentColor:     safeCSSColor(strArg(args, "accent_color")),
 			BackgroundColor: safeCSSColor(strArg(args, "background_color")),
 			Timezone:        tzName,
-			PasswordHash:    hashPassword(strArg(args, "password")),
+			PasswordHash:    passwordHash,
 		}
 
 		// Render HTML
@@ -160,20 +162,11 @@ func generateVizHandler(a *app.App) server.ToolHandlerFunc {
 		)
 
 		if config.PasswordHash != "" {
-			summary += "Password gate: enabled\n"
+			summary += "Visual password gate enabled. HTML content remains unencrypted.\n"
 		}
 
 		return textResult(summary), nil
 	}
-}
-
-// hashPassword returns the SHA-256 hex digest of a password, or empty if password is empty.
-func hashPassword(pw string) string {
-	if pw == "" {
-		return ""
-	}
-	h := sha256.Sum256([]byte(pw))
-	return hex.EncodeToString(h[:])
 }
 
 func joinNames(names []string) string {

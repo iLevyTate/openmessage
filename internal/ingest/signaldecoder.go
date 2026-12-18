@@ -168,7 +168,8 @@ func marshalSignalJSONRPCFrame(
 	if err != nil {
 		return nil, fmt.Errorf("encode Signal ingress resolved destination: %w", err)
 	}
-	payload := make([]byte, 0, len(encodedAccount)+len(line)+len(encodedSource)+len(encodedDestination)+64)
+	// Let append grow the frame without summing untrusted lengths in an int.
+	var payload []byte
 	payload = append(payload, `{"account":`...)
 	payload = append(payload, encodedAccount...)
 	payload = append(payload, `,"line":`...)

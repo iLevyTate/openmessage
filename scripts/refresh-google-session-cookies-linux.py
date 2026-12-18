@@ -938,19 +938,18 @@ def main(argv: list[str] | None = None) -> int:
         if not args.profile:
             raise FileNotFoundError("no Chrome/Chromium profile directory found")
         secrets = candidate_secrets(args)
-        cookies, label, iterations, decrypted, failed = load_chrome_cookies(Path(args.profile), secrets)
+        cookies, _, _, decrypted, failed = load_chrome_cookies(Path(args.profile), secrets)
         backup_path = update_session(Path(args.session), cookies, backup=not args.no_backup)
     except Exception as exc:
-        print(f"refresh_google_session_cookies: {exc}", file=sys.stderr)
+        # Exceptions from the backing services can contain private values.
+        print(f"refresh_google_session_cookies: {type(exc).__name__}", file=sys.stderr)
         return 1
 
     if not args.quiet:
         print("session_cookie_refresh_ok")
         if backup_path:
             print(f"backup: {backup_path}")
-        print(f"key_source: {label}")
         print(f"cookies_written: {len(cookies)}")
-        print(f"decrypt_iterations: {iterations}")
         print(f"decrypted_cookies: {decrypted}")
         print(f"decrypt_failures: {failed}")
         print("required_present: APISID,HSID,SAPISID,SID,SSID")

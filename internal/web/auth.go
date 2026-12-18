@@ -252,7 +252,7 @@ func (a *ControlAuth) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		httpError(w, "bootstrap code is invalid or already used", http.StatusGone)
 		return
 	}
-	a.setControlCookie(w)
+	a.setControlCookie(w, r)
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
@@ -357,12 +357,18 @@ func (a *ControlAuth) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/?"+LoginErrorQuery+"=invalid_token", http.StatusSeeOther)
 		return
 	}
-	a.setControlCookie(w)
+	a.setControlCookie(w, r)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (a *ControlAuth) setControlCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: ControlCookieName, Value: a.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+func (a *ControlAuth) setControlCookie(w http.ResponseWriter, r *http.Request) {
+	// The native web view uses plain HTTP on loopback. Never relax Secure
+	// for a non-local origin, even if a future caller omits the Host guard.
+	_, local := localRequestOrigin(r)
+	http.SetCookie(w, &http.Cookie{
+		Name: ControlCookieName, Value: a.token, Path: "/",
+		Secure: r.TLS != nil || !local, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func (a *ControlAuth) Status() map[string]any {

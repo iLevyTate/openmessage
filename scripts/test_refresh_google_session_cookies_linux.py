@@ -234,6 +234,13 @@ class RefreshLinuxCookiesTest(unittest.TestCase):
                     self.assertEqual(rc, 1)
                     self.assertIn("refresh_google_session_cookies:", err_buf.getvalue())
 
+    def test_error_does_not_expose_provider_details(self) -> None:
+        output = io.StringIO()
+        with mock.patch.object(MOD, "resolve_linux_browser", side_effect=ValueError("synthetic-private-value")), redirect_stderr(output):
+            self.assertEqual(MOD.main([]), 1)
+        self.assertIn("ValueError", output.getvalue())
+        self.assertNotIn("synthetic-private-value", output.getvalue())
+
     def test_resolve_kwallet_name_kwalletrc_dbus_and_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
@@ -538,7 +545,8 @@ class RefreshLinuxCookiesTest(unittest.TestCase):
             self.assertEqual(rc, 0)
             out = buf.getvalue()
             self.assertIn("session_cookie_refresh_ok", out)
-            self.assertIn("key_source: libsecret:chrome", out)
+            self.assertNotIn("libsecret:chrome", out)
+            self.assertNotIn("key_source:", out)
             self.assertNotIn("COOKIE_VAL_", out)
             self.assertNotIn("keyring-test-secret", out)
 

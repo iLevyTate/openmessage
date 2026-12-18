@@ -906,6 +906,8 @@ func TestKlipyURLValidationRedirectsAndPrivateIPGuard(t *testing.T) {
 		"http://media.klipy.com/a.gif",
 		"https://user:pass@media.klipy.com/a.gif",
 		"https://media.klipy.com:8443/a.gif",
+		"https://.klipy.com/a.gif",
+		"https://media..klipy.com/a.gif",
 		"https://evil.example/a.gif",
 	} {
 		if _, err := validateKlipyMediaURL(badURL); err == nil {
