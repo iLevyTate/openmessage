@@ -40,9 +40,13 @@ type LinkPreviewFetcher func(ctx context.Context, rawURL string) (*LinkPreview, 
 type LinkPreviewImageFetcher func(ctx context.Context, rawURL string) ([]byte, string, error)
 
 type linkPreviewCacheEntry struct {
-	preview    *LinkPreview
-	expiresAt  time.Time
-	lastAccess uint64
+	preview   *LinkPreview
+	expiresAt time.Time
+	// lastUse orders entries for LRU eviction. It is a counter, not a
+	// time: Windows' monotonic clock ticks every 0.5-15.6 ms, so entries
+	// touched in a row shared a timestamp and eviction picked among them
+	// at random.
+	lastUse uint64
 }
 
 type LinkPreviewService struct {
@@ -52,10 +56,9 @@ type LinkPreviewService struct {
 	maxEntries        int
 	allowPrivateHosts bool
 
-	mu    sync.Mutex
-	cache map[string]linkPreviewCacheEntry
-	// A clock tick can cover multiple hits on Windows. Keep LRU order under mu.
-	access uint64
+	mu      sync.Mutex
+	cache   map[string]linkPreviewCacheEntry
+	useTick uint64 // last lastUse handed out; guarded by mu
 }
 
 func NewLinkPreviewService(logger zerolog.Logger) *LinkPreviewService {
@@ -280,8 +283,8 @@ func (s *LinkPreviewService) cached(rawURL string) *LinkPreview {
 		delete(s.cache, rawURL)
 		return nil
 	}
-	s.access++
-	entry.lastAccess = s.access
+	s.useTick++
+	entry.lastUse = s.useTick
 	s.cache[rawURL] = entry
 	return cloneLinkPreview(entry.preview)
 }
@@ -291,11 +294,11 @@ func (s *LinkPreviewService) store(rawURL string, preview *LinkPreview) {
 	defer s.mu.Unlock()
 	now := time.Now()
 	s.pruneExpiredLocked(now)
-	s.access++
+	s.useTick++
 	s.cache[rawURL] = linkPreviewCacheEntry{
-		preview:    cloneLinkPreview(preview),
-		expiresAt:  now.Add(s.ttl),
-		lastAccess: s.access,
+		preview:   cloneLinkPreview(preview),
+		expiresAt: now.Add(s.ttl),
+		lastUse:   s.useTick,
 	}
 	s.evictIfNeededLocked()
 }
@@ -314,11 +317,11 @@ func (s *LinkPreviewService) evictIfNeededLocked() {
 	}
 	for len(s.cache) > s.maxEntries {
 		oldestURL := ""
-		var oldestTouched uint64
+		var oldestUse uint64
 		for rawURL, entry := range s.cache {
-			if oldestURL == "" || entry.lastAccess < oldestTouched {
+			if oldestURL == "" || entry.lastUse < oldestUse {
 				oldestURL = rawURL
-				oldestTouched = entry.lastAccess
+				oldestUse = entry.lastUse
 			}
 		}
 		if oldestURL == "" {
