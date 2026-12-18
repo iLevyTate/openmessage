@@ -71,9 +71,6 @@ jobs:
 
   e2e:
     name: Web E2E
-    # ubuntu-latest moved to 26.04, where Playwright 1.58 refuses to install
-    # Chromium ("does not support chromium on ubuntu26.04-x64"). Move back to
-    # ubuntu-latest once the pinned Playwright supports it.
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -88,7 +85,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
 
       - name: Install Node dependencies
@@ -124,7 +121,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: site/package-lock.json
 
