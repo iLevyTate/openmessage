@@ -548,6 +548,35 @@ func TestBridgeSendTextNotifiesSupervisorForStaleClient(t *testing.T) {
 	}
 }
 
+func TestBridgeLeaveGroupV2UsesCurrentAccountWithoutLegacyStore(t *testing.T) {
+	own := watypes.NewJID("15550000001", watypes.DefaultUserServer)
+	cli := &whatsmeow.Client{Store: &wastore.Device{ID: &own}}
+	b := &Bridge{client: cli, connected: true}
+	oldLeave, oldConnected := leaveGroup, clientIsConnected
+	defer func() { leaveGroup, clientIsConnected = oldLeave, oldConnected }()
+	clientIsConnected = func(*whatsmeow.Client) bool { return true }
+	const remote = "whatsapp:120363000000000001@g.us"
+	calls := 0
+	leaveGroup = func(got *whatsmeow.Client, _ context.Context, jid watypes.JID) error {
+		if got != cli || "whatsapp:"+jid.String() != remote {
+			t.Fatal("wrong client or group")
+		}
+		calls++
+		return nil
+	}
+	stale := "15550000002@s.whatsapp.net"
+	ctx := context.Background()
+	if b.LeaveGroupV2(ctx, remote, &stale) == nil || b.LeaveGroupV2(ctx, "whatsapp:"+own.String(), nil) == nil {
+		t.Fatal("accepted wrong account or direct chat")
+	}
+	if err := b.LeaveGroupV2(ctx, remote, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b.LeaveGroupV2(ctx, remote, nil) == nil || calls != 1 {
+		t.Fatalf("leave calls: %d", calls)
+	}
+}
+
 func TestBridgeLeaveGroupLeavesRemoteAndDeletesLocalThread(t *testing.T) {
 	store, err := db.New(":memory:")
 	if err != nil {
@@ -680,6 +709,28 @@ func TestBridgeLeaveGroupRejectsDirectChats(t *testing.T) {
 	err := bridge.LeaveGroup("whatsapp:15551234567@s.whatsapp.net")
 	if err == nil || !strings.Contains(err.Error(), "not a WhatsApp group") {
 		t.Fatalf("LeaveGroup() error = %v, want group validation", err)
+	}
+}
+
+func TestPrimaryLeaveGroupEchoPreservesLegacyThread(t *testing.T) {
+	store, err := db.New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	own := watypes.NewJID("15550000001", watypes.DefaultUserServer)
+	group := watypes.NewJID("120363000000000001", watypes.GroupServer)
+	id := waConversationID(group)
+	if err := store.UpsertConversation(&db.Conversation{ConversationID: id, Name: "Synthetic group", IsGroup: true, SourcePlatform: "whatsapp"}); err != nil {
+		t.Fatal(err)
+	}
+	b := &Bridge{store: store, client: &whatsmeow.Client{Store: &wastore.Device{ID: &own}}}
+	b.SetV2GroupLeaves(true)
+	// The server can echo membership changes before or after LeaveGroup returns.
+	b.handleGroupInfo(&waevents.GroupInfo{JID: group, Leave: []watypes.JID{own}})
+	b.handleGroupInfo(&waevents.GroupInfo{JID: group})
+	if c, err := store.GetConversation(id); err != nil || c == nil || c.Name != "Synthetic group" {
+		t.Fatalf("legacy thread changed: %+v, %v", c, err)
 	}
 }
 

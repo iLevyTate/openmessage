@@ -339,6 +339,7 @@ func decodeSignalData(
 			},
 			Direction:   "incoming",
 			Body:        message.DisplayBody(),
+			MentionsMe:  message.MentionsAccount(account),
 			Attachments: attachments,
 			OccurredAt:  time.UnixMilli(timestamp),
 		},

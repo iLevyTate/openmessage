@@ -64,6 +64,10 @@ type ConversationEvent struct {
 }
 
 type MessageEvent struct {
+	// MentionsMe comes from the receiving transport's own identity, never a display name.
+	MentionsMe bool
+	// History imports must not issue live notifications.
+	FromHistory          bool
 	RemoteConversationID string
 	RemoteMessageID      string
 	ClientRequestID      string // self-echo/outbox correlation

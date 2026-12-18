@@ -2958,7 +2958,16 @@ func APIHandlerWithOptions(store *db.Store, cli *client.Client, logger zerolog.L
 			httpError(w, "conversation_id is required", 400)
 			return
 		}
-		if err := store.MarkConversationRead(req.ConversationID); err != nil {
+		if opts.V2Primary {
+			if opts.V2 == nil || opts.V2.V2Store == nil {
+				httpError(w, "read cursor unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := opts.V2.V2Store.MarkConversationRead(r.Context(), req.ConversationID, time.Now().UnixMilli()); err != nil {
+				httpError(w, "mark read: "+err.Error(), 500)
+				return
+			}
+		} else if err := store.MarkConversationRead(req.ConversationID); err != nil {
 			httpError(w, "mark read: "+err.Error(), 500)
 			return
 		}
@@ -2989,6 +2998,9 @@ func APIHandlerWithOptions(store *db.Store, cli *client.Client, logger zerolog.L
 			return
 		}
 		drafts, err := store.ListDrafts(conversationID)
+		if err == nil && opts.V2Primary && len(drafts) != 0 {
+			drafts, err = v1.unsentDrafts(drafts)
+		}
 		if err != nil {
 			httpError(w, "list drafts: "+err.Error(), 500)
 			return
@@ -3595,7 +3607,7 @@ func APIHandlerWithOptions(store *db.Store, cli *client.Client, logger zerolog.L
 			httpError(w, "method not allowed", 405)
 			return
 		}
-		if opts.LeaveWhatsAppGroup == nil {
+		if !opts.V2Primary && opts.LeaveWhatsAppGroup == nil {
 			httpError(w, "whatsapp group leave is not available", 404)
 			return
 		}
@@ -3611,26 +3623,32 @@ func APIHandlerWithOptions(store *db.Store, cli *client.Client, logger zerolog.L
 			httpError(w, "conversation_id is required", 400)
 			return
 		}
-		convo, err := store.GetConversation(req.ConversationID)
-		if err != nil {
-			httpError(w, "get conversation: "+err.Error(), 500)
-			return
-		}
-		if convo == nil {
-			httpError(w, "conversation not found", 404)
-			return
-		}
-		if convo.SourcePlatform != "whatsapp" {
-			httpError(w, "conversation is not a WhatsApp thread", 400)
-			return
-		}
-		if !convo.IsGroup {
-			httpError(w, "conversation is not a WhatsApp group", 400)
-			return
-		}
-		if err := opts.LeaveWhatsAppGroup(req.ConversationID); err != nil {
-			httpError(w, err.Error(), 502)
-			return
+		if opts.V2Primary {
+			if !v1.leaveWhatsAppGroup(w, r, req.ConversationID) {
+				return
+			}
+		} else {
+			convo, err := store.GetConversation(req.ConversationID)
+			if err != nil {
+				httpError(w, "get conversation: "+err.Error(), 500)
+				return
+			}
+			if convo == nil {
+				httpError(w, "conversation not found", 404)
+				return
+			}
+			if convo.SourcePlatform != "whatsapp" {
+				httpError(w, "conversation is not a WhatsApp thread", 400)
+				return
+			}
+			if !convo.IsGroup {
+				httpError(w, "conversation is not a WhatsApp group", 400)
+				return
+			}
+			if err := opts.LeaveWhatsAppGroup(req.ConversationID); err != nil {
+				httpError(w, err.Error(), 502)
+				return
+			}
 		}
 		publishMessages(req.ConversationID)
 		publishDrafts(req.ConversationID)

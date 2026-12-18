@@ -10958,13 +10958,22 @@ html[data-theme="light"] .theme-icon-moon {
     return conversationID === activeConvoId && document.visibilityState === 'visible' && document.hasFocus();
   }
 
-  async function fetchLatestConversationMessage(conversationID) {
+  async function fetchNotificationMessage(conversationID, messageID) {
     if (!conversationID) return null;
+    if (messageID) {
+      // A second arrival may already be the latest message. Never transfer
+      // an explicit mention to a different row or a different conversation.
+      const path = `/api/conversations/${encodeURIComponent(conversationID)}/messages-around`;
+      const rows = await fetchJSON(`${path}?message_id=${encodeURIComponent(messageID)}&before=1&after=1`);
+      return Array.isArray(rows)
+        ? rows.find(row => row.MessageID === messageID && row.ConversationID === conversationID)
+        : null;
+    }
     const latest = await fetchJSON(`/api/conversations/${encodeURIComponent(conversationID)}/messages?limit=1`);
     return Array.isArray(latest) && latest.length ? latest[0] : null;
   }
 
-  async function maybeNotifyIncomingMessage(conversationID) {
+  async function maybeNotifyIncomingMessage(conversationID, incomingID, mentionsMe) {
     if (nativeNotificationBridge()) {
       return;
     }
@@ -10972,14 +10981,22 @@ html[data-theme="light"] .theme-icon-moon {
       return;
     }
     try {
-      const latest = await fetchLatestConversationMessage(conversationID);
-      if (!latest || latest.IsFromMe) return;
+      const latest = await fetchNotificationMessage(conversationID, incomingID);
+      if (!latest || latest.IsFromMe || notificationShouldSuppress(conversationID)) return;
       const messageID = String(latest.MessageID || '');
       if (!rememberKnownMessage(messageID)) return;
-      const convo = conversationByID(conversationID);
+      let convo = conversationByID(conversationID);
+      if (incomingID && !convo) {
+        // An incoming row can precede the refreshed thread list. Avoid
+        // assuming that an unknown thread allows all notifications.
+        await loadConversations();
+        convo = conversationByID(conversationID);
+        if (!convo || notificationShouldSuppress(conversationID)) return;
+      }
       const notificationMode = notificationModeOf(convo);
       if (notificationMode === NOTIFICATION_MODE_MUTED) return;
-      if (notificationMode === NOTIFICATION_MODE_MENTIONS && !messageMentionsIdentity(latest)) return;
+      const explicitMention = incomingID === messageID && mentionsMe === true && !latest.Edited;
+      if (notificationMode === NOTIFICATION_MODE_MENTIONS && !explicitMention && !messageMentionsIdentity(latest)) return;
       const title = (convo && convo.Name) || latest.SenderName || 'New message';
       const body = latest.Body || (latest.MediaID ? 'Sent an attachment' : 'New message');
       const notification = new window.Notification(title, {
@@ -11505,6 +11522,7 @@ html[data-theme="light"] .theme-icon-moon {
       const avatarRefs = conversationAvatarRefs(convo);
       btn.type = 'button';
       btn.className = 'forward-target';
+      btn.disabled = forwarding || state.v2Primary === null;
       btn.dataset.conversationId = convo.ConversationID;
       btn.innerHTML = `
         ${avatarHTML({
@@ -11549,7 +11567,7 @@ html[data-theme="light"] .theme-icon-moon {
     forwardMessage = message;
     if ($forwardPreview) $forwardPreview.textContent = forwardPreviewText(message);
     if ($forwardOverlay) $forwardOverlay.hidden = false;
-    setForwardStatus('');
+    setForwardStatus(state.v2Primary === null ? 'Sending is starting up.' : '');
     if ($forwardSearch) {
       $forwardSearch.value = '';
       $forwardSearch.disabled = false;
@@ -14734,12 +14752,14 @@ html[data-theme="light"] .theme-icon-moon {
     const draftEl = document.createElement('div');
     draftEl.className = 'draft-banner';
     draftEl.dataset.draftId = String(draft.DraftID || '');
+    draftEl.dataset.conversationId = draft.ConversationID;
+    draftEl.dataset.createdAt = draft.CreatedAt;
     draftEl.innerHTML = `
       <div class="draft-label">AI Draft</div>
       <textarea class="draft-text" rows="2"></textarea>
       <div class="draft-actions">
         <button class="draft-discard-btn">Discard</button>
-        <button class="draft-send-btn" ${canSendActiveRoute ? '' : `disabled title="${escapeHtml(routeUnavailableMessage('send drafts', activeConversation))}"`}>Send</button>
+        <button class="draft-send-btn" ${canSendActiveRoute ? '' : `disabled title="${escapeHtml(state.v2Primary === null ? 'Sending is starting up.' : routeUnavailableMessage('send drafts', activeConversation))}"`}>Send</button>
       </div>
     `;
     // Draft ids come from MCP callers; handlers capture the id, like the
@@ -14848,7 +14868,7 @@ html[data-theme="light"] .theme-icon-moon {
     lastRenderedWindowStart = renderWindow.start;
     lastRenderedWindowEnd = renderWindow.end;
     const showMixedSourceChips = new Set(allMsgs.map(m => sourcePlatformOf(m))).size > 1;
-    const canSendActiveRoute = conversationSupportsOutbound(activeConversation);
+    const canSendActiveRoute = state.v2Primary !== null && conversationSupportsOutbound(activeConversation);
     const messagesByID = new Map(allMsgs.map(m => [messageIDString(m), m]));
     captureDraftEdits();
     const draftTextareasToAutosize = [];
@@ -15851,15 +15871,32 @@ html[data-theme="light"] .theme-icon-moon {
       return;
     }
     const banner = btn.closest('.draft-banner');
+    const conversationId = activeConvoId;
+    if (btn.disabled || !banner?.isConnected || !conversationId ||
+        banner.dataset.conversationId !== conversationId || banner.dataset.draftId !== draftId) return;
+    if (state.v2Primary === null) {
+      showThreadFeedback('Sending is starting up. Try again.');
+      return;
+    }
     const msgText = banner.querySelector('.draft-text').value.trim();
     if (!msgText) return;
     btn.disabled = true;
     clearThreadFeedback();
     try {
-      await postJSON('/api/drafts/send', {draft_id: draftId, body: msgText});
+      if (state.v2Primary) {
+        await postJSON('/api/v1/outbox/drafts', {
+          conversation_id: conversationId,
+          draft_id: draftId,
+          created_at: Number(banner.dataset.createdAt),
+          body: msgText,
+        });
+        loadOutboxRows();
+      } else {
+        await postJSON('/api/drafts/send', {draft_id: draftId, body: msgText});
+      }
       draftEdits.delete(String(draftId));
       banner.remove();
-      await loadMessages(activeConvoId, {poll: true});
+      if (activeConvoId === conversationId) await loadMessages(conversationId, {poll: true});
     } catch (e) {
       btn.disabled = false;
       showThreadFeedback(e.message || 'Failed to send draft', 'send');
@@ -19380,7 +19417,7 @@ html[data-theme="light"] .theme-icon-moon {
     const wasSignalConnected = !!signalStatus.connected;
     const refreshActiveThreadForStatusChange = () => {
       refreshComposeRouteUI();
-      if (activeConvoId && loadedMessages.length) {
+      if (activeConvoId && (loadedMessages.length || loadedDrafts.length)) {
         renderLoadedMessages({ previousScrollTop: $messagesArea.scrollTop, stickToBottom: threadShouldFollowBottom });
       }
     };
@@ -19412,7 +19449,13 @@ html[data-theme="light"] .theme-icon-moon {
       const activeConnectionChanged = (activePlatform === 'whatsapp' && wasWAConnected !== !!whatsAppStatus.connected)
         || (activePlatform === 'signal' && wasSignalConnected !== !!signalStatus.connected);
       if (v2PrimaryChanged || capabilitiesChanged || activeConnectionChanged) {
-        if (v2PrimaryChanged) syncOutboxMode();
+        if (v2PrimaryChanged) {
+          syncOutboxMode();
+          if (forwardMessage && !forwarding) {
+            setForwardStatus('');
+            renderForwardTargets();
+          }
+        }
         refreshActiveThreadForStatusChange();
       }
     } catch {
@@ -19552,7 +19595,7 @@ html[data-theme="light"] .theme-icon-moon {
       scheduleConversationsRefresh();
       scheduleThreadRefresh(eventConvoId);
       scheduleOutboxRefresh();
-      maybeNotifyIncomingMessage(eventConvoId);
+      maybeNotifyIncomingMessage(eventConvoId, payload.message_id, payload.mentions_me);
     });
     source.addEventListener('drafts', (evt) => {
       markHealthy();

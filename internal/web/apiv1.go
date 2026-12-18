@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -37,6 +38,10 @@ type V2Options struct {
 	Blobs    *blob.BlobStore
 	Registry bridge.Registry
 
+	// LeaveWhatsAppGroup dispatches through the connected account only. The
+	// legacy hook also deletes legacy history and must never run on primary.
+	LeaveWhatsAppGroup func(context.Context, sqlite.Account, string) error
+
 	// ReactSettleTimeout bounds how long POST /api/react waits for a reaction
 	// to settle on a v2-primary daemon. Zero means reactSettleTimeout.
 	ReactSettleTimeout time.Duration
@@ -49,7 +54,8 @@ type v1API struct {
 	primary bool
 	// reactSettle bounds how long POST /api/react waits for a reaction to
 	// settle on a v2-primary daemon.
-	reactSettle time.Duration
+	reactSettle  time.Duration
+	groupLeaveMu sync.Mutex
 }
 
 // reactSettleTimeout is the default reactSettle. It stays under the 10s
@@ -97,6 +103,7 @@ func registerV1Routes(mux *http.ServeMux, legacy *db.Store, logger zerolog.Logge
 	}
 
 	mux.HandleFunc("POST /api/v1/outbox/messages", api.submitText)
+	mux.HandleFunc("POST /api/v1/outbox/drafts", api.submitDraft)
 	mux.HandleFunc("POST /api/v1/outbox/media", api.submitMedia)
 	mux.HandleFunc("POST /api/v1/outbox/reactions", api.submitReaction)
 	mux.HandleFunc("GET /api/v1/outbox", api.listPending)

@@ -44,6 +44,7 @@ type whatsAppConversationParticipant struct {
 // Encoding lives at the capture boundary in whatsapplive; this type is only
 // used to parse the durable bytes without consulting any live WhatsApp state.
 type whatsAppFrameEnvelope struct {
+	MentionsMe              bool                              `json:"mentions_me,omitempty"`
 	Kind                    string                            `json:"kind"`
 	ChatJID                 string                            `json:"chat_jid"`
 	SenderJID               string                            `json:"sender_jid"`
@@ -336,6 +337,8 @@ func (d *WhatsAppDecoder) decodeMessageProto(
 			ClientRequestID:      "",
 			Sender:               sender,
 			Direction:            direction,
+			MentionsMe:           !envelope.IsFromMe && envelope.MentionsMe,
+			FromHistory:          history,
 			Body:                 body,
 			Attachments:          attachments,
 			ReplyToRemoteID: strings.TrimPrefix(

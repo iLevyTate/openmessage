@@ -17,6 +17,8 @@ const (
 
 // StreamEvent is a small invalidation payload pushed to connected browsers.
 type StreamEvent struct {
+	MessageID      string `json:"message_id,omitempty"`
+	MentionsMe     bool   `json:"mentions_me,omitempty"`
 	Type           string `json:"type"`
 	ConversationID string `json:"conversation_id,omitempty"`
 	Connected      *bool  `json:"connected,omitempty"`
@@ -125,6 +127,10 @@ func (s *eventSubscriber) close() {
 }
 
 func streamEventKey(evt StreamEvent) string {
+	if evt.Type == EventTypeMessages && evt.MessageID != "" {
+		// Two arrivals in the same thread can have different mention targets.
+		return "incoming:" + evt.MessageID
+	}
 	switch evt.Type {
 	case EventTypeMessages, EventTypeDrafts, EventTypeTyping:
 		return evt.Type + ":" + evt.ConversationID
@@ -209,6 +215,15 @@ func (b *EventBroker) PublishDrafts(conversationID string) {
 		Type:           EventTypeDrafts,
 		ConversationID: conversationID,
 	})
+}
+
+// PublishIncomingMessage carries no text or sender identity. A subscriber
+// still has to fetch the exact message via the authenticated API.
+func (b *EventBroker) PublishIncomingMessage(conversationID, messageID string, mentionsMe bool) {
+	if b == nil || conversationID == "" || messageID == "" {
+		return
+	}
+	b.Publish(StreamEvent{Type: EventTypeMessages, ConversationID: conversationID, MessageID: messageID, MentionsMe: mentionsMe})
 }
 
 func (b *EventBroker) PublishMessages(conversationID string) {

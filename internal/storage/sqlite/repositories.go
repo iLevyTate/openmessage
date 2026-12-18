@@ -769,7 +769,10 @@ const ingestConversationSQL = `
 			remote_revision = excluded.remote_revision,
 			archived_at_ms = excluded.archived_at_ms,
 			last_message_at_ms = excluded.last_message_at_ms,
-			metadata_json = excluded.metadata_json,
+			metadata_json = CASE
+				WHEN json_extract(conversations.metadata_json, '$.local_left_at_ms') >= excluded.last_message_at_ms
+				THEN json_set(excluded.metadata_json, '$.local_left_at_ms', json_extract(conversations.metadata_json, '$.local_left_at_ms'))
+				ELSE excluded.metadata_json END,
 			updated_at_ms = MAX(conversations.updated_at_ms, excluded.updated_at_ms)
 	`
 

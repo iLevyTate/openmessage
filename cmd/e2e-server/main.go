@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -262,6 +264,28 @@ func (s *e2eServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
 }
 
+// The migration imports the photo metadata. Publish its bytes in the same
+// blob store that the primary media and forwarding handlers read from.
+func seedPhoto(ctx context.Context, store *sqlite.Store, blobs *blob.BlobStore) ([]byte, error) {
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
+		return nil, err
+	}
+	ref, err := blobs.Put(ctx, bytes.NewReader(data.Bytes()), "image/png", 10<<20)
+	if err != nil {
+		return nil, err
+	}
+	attachments, err := sqlite.NewMessageAttachmentRepository(store, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	messageID := v2keys.DeriveID("message", "whatsapp-primary", "wa1\x1fm10media")
+	if err := attachments.MarkDownloaded(ctx, messageID, 0, ref.Hash, ref.Size, "image/png"); err != nil {
+		return nil, err
+	}
+	return data.Bytes(), nil
+}
+
 func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultErr error) {
 	dataDir, err := os.MkdirTemp("", "openmessage-e2e-")
 	if err != nil {
@@ -318,6 +342,13 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 		_ = store.Close()
 		_ = os.RemoveAll(dataDir)
 		return nil, nil, err
+	}
+	photo, err := seedPhoto(context.Background(), v2Store, blobs)
+	if err != nil {
+		_ = v2Store.Close()
+		_ = store.Close()
+		_ = os.RemoveAll(dataDir)
+		return nil, nil, fmt.Errorf("seed photo: %w", err)
 	}
 
 	type e2ePlatformClient struct {
@@ -436,20 +467,7 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 	}
 	var mediaStore sync.Map
 	var syntheticReadReceipts sync.Map
-	mediaStore.Store("m10media", mediaBlob{
-		data: []byte{
-			0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-			0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-			0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-			0x08, 0x04, 0x00, 0x00, 0x00, 0xb5, 0x1c, 0x0c,
-			0x02, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
-			0x54, 0x78, 0xda, 0x63, 0xfc, 0xff, 0x1f, 0x00,
-			0x03, 0x03, 0x02, 0x00, 0xee, 0xd9, 0xf7, 0x00,
-			0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
-			0x42, 0x60, 0x82,
-		},
-		mime: "image/png",
-	})
+	mediaStore.Store("m10media", mediaBlob{data: photo, mime: "image/png"})
 	v2DataProbe := dataversion.New(v2StorePath)
 	legacyDataProbe := dataversion.New(legacyPath)
 	base := web.APIHandlerWithOptions(store, nil, logger, nil, web.APIOptions{
@@ -457,6 +475,12 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 		Reads:     v2read.New(v2Store),
 		V2Primary: true,
 		V2: &web.V2Options{
+			LeaveWhatsAppGroup: func(_ context.Context, account sqlite.Account, remoteID string) error {
+				if account.AccountID != "whatsapp-primary" || remoteID != syntheticLeaveGroup {
+					return errors.New("unexpected synthetic group")
+				}
+				return nil
+			},
 			Service: messageService, Media: mediaService, V2Store: v2Store, Blobs: blobs, Registry: registry,
 		},
 		ReadReceiptTracker: receiptTracker,
@@ -737,7 +761,11 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 		if strings.EqualFold(strings.TrimSpace(req.Status), "read") {
 			syntheticReadReceipts.Store(v2MessageID, struct{}{})
 		}
-		events.PublishMessages(v2ConversationID)
+		if msg.IsFromMe {
+			events.PublishMessages(v2ConversationID)
+		} else {
+			events.PublishIncomingMessage(v2ConversationID, v2MessageID, msg.MentionsMe)
+		}
 		events.PublishConversations()
 		signalE2EChange()
 		writeJSON(w, map[string]any{
@@ -747,6 +775,25 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 			"conversation_id": v2ConversationID,
 			"success":         true,
 		})
+	})
+
+	// A disposable group lets the leave test run without removing the shared
+	// Weekend Hiking Group used by read receipts and keyboard tests.
+	mux.HandleFunc("POST /_e2e/leave-fixture", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now().UnixMilli()
+		const account = "whatsapp-primary"
+		id := v2keys.DeriveID("conversation", account, syntheticLeaveGroup)
+		if err := v2Store.UpsertConversation(sqlite.Conversation{
+			ConversationID: id, AccountID: account, RemoteConversationID: syntheticLeaveGroup,
+			Kind: sqlite.ConversationKindGroup, Title: "Demo Hiking Group",
+			MetadataJSON: "{}", NotificationMode: sqlite.NotificationModeAll,
+			CreatedAtMS: now, UpdatedAtMS: now, LastMessageAtMS: now,
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		signalE2EChange()
+		writeJSON(w, map[string]string{"conversation_id": id})
 	})
 
 	mux.HandleFunc("/_e2e/drafts", func(w http.ResponseWriter, r *http.Request) {
@@ -770,6 +817,7 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 		if req.DraftID == "" {
 			req.DraftID = fmt.Sprintf("draft-%d", nextID.Add(1))
 		}
+		req.ConversationID = v2ConversationIDForLegacy(store, req.ConversationID)
 		if err := store.UpsertDraft(&db.Draft{
 			DraftID:        req.DraftID,
 			ConversationID: req.ConversationID,
@@ -779,7 +827,7 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		events.PublishDrafts(v2ConversationIDForLegacy(store, req.ConversationID))
+		events.PublishDrafts(req.ConversationID)
 		signalE2EChange()
 		writeJSON(w, map[string]any{
 			"draft_id": req.DraftID,
@@ -988,6 +1036,8 @@ func newE2EServer(logger zerolog.Logger) (_ *e2eServer, cleanup func(), resultEr
 	return server, cleanup, nil
 }
 
+const syntheticLeaveGroup = "whatsapp:120363000000000001@g.us"
+
 func v2ConversationIDForLegacy(store *db.Store, legacyID string) string {
 	conversation, err := store.GetConversation(legacyID)
 	if err != nil || conversation == nil {
@@ -1018,19 +1068,9 @@ func legacyConversationIDForV2(store *db.Store, v2ID string) string {
 
 // withPrimaryFixtureProjection preserves fixture-only legacy metadata at the
 // v2-primary read boundary. Production remains authoritative for message and
-// conversation state; this adapter only translates IDs for legacy draft
-// fixtures and restores metadata intentionally absent from the clean schema.
+// conversation state. Restore metadata intentionally absent from the clean schema.
 func withPrimaryFixtureProjection(next http.Handler, legacy *db.Store) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/drafts" {
-			clone := r.Clone(r.Context())
-			query := clone.URL.Query()
-			query.Set("conversation_id", legacyConversationIDForV2(legacy, query.Get("conversation_id")))
-			clone.URL.RawQuery = query.Encode()
-			next.ServeHTTP(w, clone)
-			return
-		}
-
 		if r.Method != http.MethodGet || (r.URL.Path != "/api/conversations" && r.URL.Path != "/api/search") {
 			next.ServeHTTP(w, r)
 			return
