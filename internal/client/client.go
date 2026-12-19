@@ -46,6 +46,11 @@ var httpSettings = exhttp.ClientSettings{
 }.WithDialTimeout(10 * time.Second)
 
 func newGMClient(authData *libgm.AuthData, pushKeys *libgm.PushKeys, logger zerolog.Logger) *libgm.Client {
+	// libgm logs raw responses at trace and debug, including credentials.
+	// Limit its logger copy without changing the application's log level.
+	if logger.GetLevel() < zerolog.InfoLevel {
+		logger = logger.Level(zerolog.InfoLevel)
+	}
 	cli := libgm.NewClient(authData, pushKeys, logger, httpSettings)
 	cli.SetResponseHardTimeout(RequestTimeout)
 	return cli
