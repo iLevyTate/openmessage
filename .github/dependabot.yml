@@ -1,0 +1,65 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    groups:
+      browser-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    groups:
+      site-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    groups:
+      go-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # The fork contract test and gmessages-fork-drift.yml track this replacement.
+      - dependency-name: go.mau.fi/mautrix-gmessages
+      - dependency-name: github.com/MaxGhenis/gmessages
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 1
+    cooldown:
+      default-days: 7
+    ignore:
+      # Compose builds this image locally. The Dockerfile bases remain eligible.
+      - dependency-name: openmessage
