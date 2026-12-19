@@ -36,7 +36,7 @@ func SaveSession(path string, data *SessionData) error {
 	}
 	// A unique temp name (not a fixed session.json.tmp) keeps two concurrent
 	// savers from renaming each other's partial writes into place.
-	tmp, err := os.CreateTemp(dir, ".session-*.json")
+	tmp, err := createSessionTemp(dir)
 	if err != nil {
 		return fmt.Errorf("create temp session: %w", err)
 	}
@@ -60,14 +60,14 @@ func SaveSession(path string, data *SessionData) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp session: %w", err)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := replaceSession(tmpPath, path); err != nil {
 		return fmt.Errorf("install session: %w", err)
 	}
 	return nil
 }
 
 func LoadSession(path string) (*SessionData, error) {
-	b, err := os.ReadFile(path)
+	b, err := readSession(path)
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
 	}
