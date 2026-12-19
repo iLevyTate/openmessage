@@ -1,0 +1,45 @@
+name: Container smoke
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .github/workflows/container-smoke.yml
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .github/workflows/container-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Linux container smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build the image from tracked source
+        shell: bash
+        run: git archive --format=tar HEAD | docker build --tag openmessage:ci -
+
+      - name: Check the runtime image
+        shell: bash
+        run: |
+          docker run --rm --network none --entrypoint /bin/sh openmessage:ci -ec '
+            test "$(id -u)" -ne 0
+            test -w /data
+            test -s /etc/ssl/certs/ca-certificates.crt
+            test -f /usr/share/zoneinfo/UTC
+            ffmpeg -version
+            status=0
+            output="$(openmessage 2>&1)" || status=$?
+            test "$status" -eq 1
+            printf "%s\n" "$output" | grep -q "^Usage: openmessage "
+          '

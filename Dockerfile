@@ -22,7 +22,7 @@ RUN CGO_ENABLED=0 go build \
       -o /out/openmessage \
       .
 
-FROM alpine:3.20
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata ffmpeg && \
     addgroup -S openmessage && \
     adduser -S -G openmessage -h /home/openmessage openmessage && \
