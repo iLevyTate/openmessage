@@ -2173,7 +2173,7 @@ Always Allow persists it.
 **Current contract (rebased onto `v0.2611.0`):** `go.mod` requires
 `go.mau.fi/mautrix-gmessages v0.2611.0` and replaces it with
 `github.com/MaxGhenis/gmessages` commit
-[`9c778cf24298`](https://github.com/MaxGhenis/gmessages/commit/9c778cf242982a5abad9035ec99f2eabd346005e)
+[`c3d7347e53fa`](https://github.com/MaxGhenis/gmessages/commit/c3d7347e53fa27bcf4e0b6e23b3d9ec8985f8b77)
 on branch `v0.2611-openmessage`, based on upstream `mautrix/gmessages`
 `v0.2611.0` ([`3c3a87849d0a`](https://github.com/mautrix/gmessages/commit/3c3a87849d0a1bebc415493927be0314ec7e245b),
 also pushed as tag `v0.2611.0` on `MaxGhenis/gmessages` so Go's module fetcher
