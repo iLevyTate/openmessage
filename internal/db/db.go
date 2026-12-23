@@ -134,7 +134,7 @@ type ContactAvatarCandidate struct {
 type UnifiedContact struct {
 	UnifiedID   string `json:"unified_id"`
 	DisplayName string `json:"display_name"`
-	Identifiers string `json:"identifiers"` // JSON: [{"platform":"sms","value":"+1234"},{"platform":"gchat","value":"user@gmail.com"}]
+	Identifiers string `json:"identifiers"` // JSON: [{"platform":"sms","value":"+1234"},{"platform":"gchat","value":"developer@example.com"}]
 }
 
 type Draft struct {
