@@ -136,8 +136,8 @@ sizes and counts only. See [docs/agent-runbook.md](docs/agent-runbook.md)
 ## Multi-platform import
 
 ```bash
-openmessage import gchat /path/to/Takeout/Google\ Chat/Groups/ --email you@gmail.com
-openmessage import gchat-conversation /path/to/messages.json --email you@gmail.com
+openmessage import gchat /path/to/Takeout/Google\ Chat/Groups/ --email developer@example.com
+openmessage import gchat-conversation /path/to/messages.json --email developer@example.com
 openmessage import imessage                     # reads ~/Library/Messages/chat.db (needs Full Disk Access)
 openmessage import whatsapp /path/to/chat.txt --name "Your Name"
 ```
