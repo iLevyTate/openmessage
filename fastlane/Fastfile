@@ -59,7 +59,7 @@ platform :mac do
   desc "Set app privacy to 'not collecting data'"
   lane :privacy do
     upload_app_privacy_details_to_app_store(
-      username: "mghenis@gmail.com",
+      username: ENV.fetch("APPLE_ID"),
       app_identifier: "com.openmessage.app",
       team_id: "8VB5UKQZC6",
       json_path: "fastlane/app_privacy_details.json",
