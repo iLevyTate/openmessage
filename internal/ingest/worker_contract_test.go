@@ -191,15 +191,15 @@ func TestWorkerWhitespaceSnapshotReactionIsSkippedWithoutQuarantine(t *testing.T
 	})
 	harness := i01NewHarness(t, decoder, nil)
 	i01StartWorker(t, harness.worker)
+	changes := harness.worker.Changes()
 	i01MustAppend(t, harness.sink, i01IngressRecord(
 		"reaction-error:message",
 		[]byte("reaction-error"),
 	))
 
-	i01WaitFor(t, "whitespace reaction skipped after message projection", func() bool {
-		pending, err := harness.messages.Unprocessed(context.Background())
-		return err == nil && len(pending) == 0
-	})
+	// ProjectMessage marks the inbox row processed before the worker counts
+	// the projection and handles the reaction. Wait for the whole drain.
+	assertWorkerChangeClosed(t, changes, "whitespace reaction after message projection")
 	message, err := i01GetMessage(harness.messages, remoteMessageID)
 	if err != nil {
 		t.Fatalf("GetMessageByRemote(projected before reaction error): %v", err)
