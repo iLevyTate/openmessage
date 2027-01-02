@@ -284,6 +284,10 @@ test('a failed photo is skipped, drawn or not, until it loads', async ({ page })
 
 test('a late 404 cannot hide a photo that loaded on a later visit', async ({ page }) => {
   await page.goto('/');
+  // Desktop startup may already select Sarah. Finish opening another thread
+  // before serving photos so the held HEAD belongs to the thumbnail we keep.
+  await openConversation(page, 'Marcus Johnson');
+  await expect(page.locator('#messages-area')).not.toHaveAttribute('aria-busy', 'true');
   let release;
   const held = new Promise(resolve => { release = resolve; });
   let checking = false;
@@ -295,6 +299,7 @@ test('a late 404 cannot hide a photo that loaded on a later visit', async ({ pag
   });
   await openThread(page, photoHistory(200, { 10: 1, 198: 2, 199: 3 }));
   await expect.poll(() => checking).toBe(true);
+  await expect(inlinePhoto(page, 'photo-3')).toHaveCSS('display', 'none');
   const old = await inlinePhoto(page, 'photo-3').elementHandle();
 
   // Leave the first thumbnail behind, then redraw it with the same media version.
@@ -305,6 +310,7 @@ test('a late 404 cannot hide a photo that loaded on a later visit', async ({ pag
   await next(page).click();
   await expectPhoto(page, 2);
   await expect(inlinePhoto(page, 'photo-3')).toHaveAttribute('data-media-loaded', 'true');
+  expect(await old.evaluate(el => el.isConnected)).toBe(false);
   release(404);
   await expect.poll(() => old.evaluate(el => el.dataset.mediaFailed)).toBe('true');
   await next(page).click();
